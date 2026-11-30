@@ -13,7 +13,7 @@
 
 </div>
 
-数据来自 [cannjudge.cn/public/ictcompetition](https://cannjudge.cn/public/ictcompetition) 公开接口，免登录直查全量 800+ 上榜队伍与全部 10 道 Ascend C 算子单题榜：
+数据来自 [cannjudge.cn/public/ictcompetition](https://cannjudge.cn/public/ictcompetition) 公开接口，免登录直查全量 800+ 上榜队伍与全部 10 道 Ascend C 算子单题榜。决赛算子题分两批：第一批截至 2026-12-28，第二批为 2027-01-05 至 2027-03-04。
 
 - **在线看板（GitHub Pages）**：<https://zzstar101.github.io/ict-ops-board/> —— 公开首页，优先接收实时推送；实时服务不可达时自动降级到每 10 分钟构建的静态快照
 - **实时直连（Cloudflare Worker）**：<https://ict.nerv-base.com/> —— 边缘缓存 + Durable Object 全局共享热缓存 + WebSocket 实时推送

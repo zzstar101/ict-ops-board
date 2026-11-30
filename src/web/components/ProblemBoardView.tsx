@@ -4,6 +4,7 @@ import { searchProblemRows, visibleEfficiencyOf } from '../../shared/insights.ts
 import type { ProblemBoard, Snapshot } from '../../shared/types.ts';
 import { csvUrl, hit } from '../lib/api.ts';
 import { useStars } from '../lib/stars.ts';
+import { SearchBox } from './SearchBox.tsx';
 import { CrownPill, cx, DifficultyBadge, EmptyState, RankMark, StarButton } from './ui.tsx';
 
 export function ProblemBoardView({
@@ -130,16 +131,15 @@ export function ProblemBoardView({
 
       {/* Search Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <input
-          type="search"
+        <SearchBox
           value={query}
-          onChange={(e) => {
-            onQuery(e.target.value);
+          onValue={(q) => {
+            onQuery(q);
             setLimit(100);
           }}
           placeholder="搜索队名 / 提交者昵称 / ID"
-          className="editorial-input w-64"
-          aria-label="搜索单题排行榜"
+          className="w-64"
+          ariaLabel="搜索单题排行榜"
         />
         <div className="num text-xs text-[var(--ink-3)]">
           单题分随 50 用例全场最优 tbest 动态重算 · 倍率 ≤1.05× <span className="text-[var(--pass)]">绿标</span>

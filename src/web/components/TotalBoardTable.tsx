@@ -5,6 +5,7 @@ import type { ProblemBoard, Snapshot, TotalRow } from '../../shared/types.ts';
 import { csvUrl, hit } from '../lib/api.ts';
 import { CHANGE_TTL_MS, changesStore } from '../lib/live.tsx';
 import { useStars } from '../lib/stars.ts';
+import { SearchBox } from './SearchBox.tsx';
 import { CrownPill, cx, EmptyState, RankMark, StarButton } from './ui.tsx';
 
 type TotalFilter = 'all' | 'full' | 'leaders' | 'starred';
@@ -59,16 +60,15 @@ export function TotalBoardTable({
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="search"
+          <SearchBox
             value={query}
-            onChange={(e) => {
-              onQuery(e.target.value);
+            onValue={(q) => {
+              onQuery(q);
               setLimit(120);
             }}
             placeholder="搜索队名 / 队伍 ID（空格多词）"
-            className="editorial-input w-56 sm:w-64"
-            aria-label="搜索队伍"
+            className="w-56 sm:w-64"
+            ariaLabel="搜索队伍"
           />
           <div className="inline-flex flex-wrap items-center gap-1">
             {(
