@@ -1,4 +1,5 @@
 import { contestProgress, fmtCompact, fmtFullTime, fmtInt, fmtScore } from '../../shared/format.ts';
+import { operatorBatchScheduleLabel } from '../../shared/schedule.ts';
 import type { Snapshot } from '../../shared/types.ts';
 import { useNow } from '../lib/hooks.ts';
 
@@ -41,6 +42,7 @@ export function HeroStrip({ snap, onOpenTeam }: { snap: Snapshot; onOpenTeam: (k
             <p className="mt-1 text-xs text-[var(--ink-2)]">
               总分 = <span className="num text-[var(--ink)]">Σ(难度系数 × 单题得分) + Σ(单题第 1 名 × 10 × 难度)</span> · 单题分随各用例全场最优 <span className="num text-[var(--ink)]">tbest</span> 动态重算
             </p>
+            <p className="mt-1 text-[11px] text-[var(--ink-3)]">{operatorBatchScheduleLabel()}</p>
           </div>
           <div className="w-full sm:w-56">
             <div className="num flex items-center justify-between text-[11px] text-[var(--ink-2)]">

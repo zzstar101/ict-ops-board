@@ -1,4 +1,5 @@
 import { createRootRoute, createRoute, createRouter, Outlet, useRouterState } from '@tanstack/react-router';
+import { searchQueryParam } from '../shared/search-query.ts';
 import { BASEPATH } from './lib/config.ts';
 import { LiveProvider } from './lib/live.tsx';
 import { BoardPage } from './pages/BoardPage.tsx';
@@ -41,7 +42,7 @@ export const boardRoute = createRoute({
     return {
       tab: tab && tab !== 'total' ? tab : undefined,
       op: str(s.op),
-      q: str(s.q),
+      q: searchQueryParam(s.q),
       team: str(s.team),
     };
   },
