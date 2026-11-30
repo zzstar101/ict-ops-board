@@ -75,6 +75,22 @@ bun run build:pages    # 打包 Pages + 抓取最新线上快照 → dist/pages
 bun run worker:deploy  # 部署到 Cloudflare Worker
 ```
 
+### 自动部署
+
+推送到 `main` 会同时触发两个工作流：
+
+- `.github/workflows/pages.yml`：构建 GitHub Pages 静态快照（每 10 分钟也会定时刷新）。
+- `.github/workflows/deploy-worker.yml`：执行 `wrangler deploy`，同时更新 `*.workers.dev` 地址和 `ict.nerv-base.com` 自定义域（自定义域声明在 `wrangler.jsonc` 的 `routes` 中，部署时自动保持绑定）。
+
+Worker 自动部署需要在仓库 Settings → Secrets and variables → Actions 中配置：
+
+| 名称 | 类型 | 说明 |
+| --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Secret | Cloudflare API Token，至少包含 Workers Scripts:Edit、Workers Routes:Edit、Account Settings:Read、Zone:Read |
+| `CLOUDFLARE_ACCOUNT_ID` | Variable | Cloudflare 账户 ID（`wrangler whoami` 可查） |
+
+配置后也可在 Actions 页面手动运行 **Deploy Cloudflare Worker**。
+
 ### 环境变量
 
 | 变量 | 说明 | 默认值 |
