@@ -451,6 +451,9 @@ export class ChangeLedger {
       this.trackedSince = Number.isFinite(n) ? n : null;
     }
 
+    // 把旧版本记成 sandbag 的 0 分 / 非 Pass 报错记录归回 probe
+    this.db.exec(`UPDATE problem_changes SET signal = 'probe' WHERE signal = 'sandbag' AND (score <= 0 OR status != 'Pass')`);
+
     const peaks = this.db.query<{ team_key: string; slug: string; peak_score: number }>(
       'SELECT team_key, slug, peak_score FROM team_problem_peaks',
     );

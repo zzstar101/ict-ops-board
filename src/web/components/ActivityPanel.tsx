@@ -92,12 +92,15 @@ export function ActivityPanel({
   }, [snap, windowMs, slug, onlyStarred, starSet, now, includeZero]);
 
   const trackedChanges = useMemo(() => {
-    const raw = ledgerQuery.data?.changes ?? [];
+    let raw = ledgerQuery.data?.changes ?? [];
+    if (sigFilter === 'sandbag') raw = raw.filter((c) => c.score > 0 && c.status === 'Pass');
     return onlyStarred ? raw.filter((c) => starSet.has(c.teamKey)) : raw;
-  }, [ledgerQuery.data?.changes, onlyStarred, starSet]);
+  }, [ledgerQuery.data?.changes, sigFilter, onlyStarred, starSet]);
 
   const sandbagAlerts = useMemo(() => {
-    let list = ledgerQuery.data?.sandbagAlerts ?? [];
+    let list = (ledgerQuery.data?.sandbagAlerts ?? []).filter(
+      (a) => a.currentScore > 0 && a.currentStatus === 'Pass',
+    );
     if (slug) list = list.filter((a) => a.slug === slug);
     if (onlyStarred) list = list.filter((a) => starSet.has(a.teamKey));
     return list;

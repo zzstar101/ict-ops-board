@@ -415,7 +415,17 @@ const api = createApi<HonoEnv>({
   snapshotGzip: (c, force) => readGlobalGzip(c.env, c.executionCtx, force),
   history: (c) => hubOf(c.env).history(),
   teamHistory: (c, teamKey, opts) => hubOf(c.env).teamHistory(teamKey, opts),
-  recentChanges: (c, opts) => hubOf(c.env).recentChanges(opts),
+  recentChanges: async (c, opts) => {
+    const res = await hubOf(c.env).recentChanges(opts);
+    return {
+      ...res,
+      changes:
+        opts.signal === 'sandbag'
+          ? res.changes.filter((x) => x.score > 0 && x.status === 'Pass')
+          : res.changes,
+      sandbagAlerts: res.sandbagAlerts.filter((a) => a.currentScore > 0 && a.currentStatus === 'Pass'),
+    };
+  },
   online: (c) => hubOf(c.env).online(),
   mcpSource: (c) => ({
     getSnapshot: async () => (await readGlobalSnapshot(c.env, c.executionCtx, false)).snap,
