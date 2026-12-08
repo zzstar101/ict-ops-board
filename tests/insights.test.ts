@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   compareTeams,
   computeCutoffs,
+  detectSandbagSuspects,
   diagnoseTeam,
   diffSnapshots,
   nearSweepTeams,
@@ -312,5 +313,51 @@ describe('ICT scoring enrichment & insights', () => {
     expect(spreads).toHaveLength(2);
     expect(spreads[0]!.leaderScore).toBe(80);
     expect(spreads[0]!.subsPerPass).toBe(6.3);
+  });
+
+  test('detectSandbagSuspects flags peak_drop and passed_now_zero with projected score and rank', () => {
+    const snap = makeSnapshot();
+    // Make Alpha (t1) drop ConcatD (x3) to Runtime Error (0 pts) while passCount stays 2 -> score becomes 170
+    const alphaConcat = snap.problems[0]!.rows.find((r) => r.teamKey === 't1')!;
+    alphaConcat.score = 0;
+    alphaConcat.status = 'Runtime Error';
+    snap.problems[0]!.rows = rankProblemRows(snap.problems[0]!.rows);
+    const alphaTotal = snap.total.rows.find((r) => r.teamKey === 't1')!;
+    alphaTotal.score = 170;
+    snap.total.rows = enrichTotalWithProblems(rankTotalRows(snap.total.rows), snap.problems);
+
+    // 1) Pure snapshot detection (passed_now_zero)
+    const fromSnap = detectSandbagSuspects(snap);
+    expect(fromSnap.some((s) => s.team.teamKey === 't1' && s.items[0]!.reason === 'passed_now_zero')).toBe(true);
+    const hit1 = fromSnap.find((s) => s.team.teamKey === 't1')!;
+    // Remaining LayerNormV3 = 85 -> est ConcatD = 85 -> gain 85*3 = 255 -> estScore 425 -> rank #1/#2
+    expect(hit1.estimatedGain).toBe(255);
+    expect(hit1.estimatedRank).toBeLessThan(hit1.team.rank);
+
+    // 2) Confirmed peak_drop alert overrides with exact peak score (88)
+    const fromServer = detectSandbagSuspects(snap, [
+      {
+        teamKey: 't1',
+        teamName: 'Alpha',
+        totalRank: hit1.team.rank,
+        totalScore: 170,
+        slug: 'concatd',
+        problemTitle: 'ConcatD',
+        difficulty: 3,
+        currentScore: 0,
+        currentStatus: 'Runtime Error',
+        peakScore: 88,
+        peakEstHid: 87.5,
+        peakAt: Date.now(),
+        dropPoints: 88,
+        weightedDrop: 264,
+        reason: 'peak_drop',
+      },
+    ]);
+    const hit2 = fromServer.find((s) => s.team.teamKey === 't1')!;
+    expect(hit2.confidence).toBe('confirmed');
+    expect(hit2.items[0]!.reason).toBe('peak_drop');
+    expect(hit2.estimatedGain).toBe(264);
+    expect(hit2.estimatedRank).toBe(1);
   });
 });

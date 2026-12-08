@@ -9,7 +9,7 @@ import { StatsPage } from './pages/StatsPage.tsx';
 export const TABS = ['total', 'problem', 'analysis', 'dist', 'activity'] as const;
 export type Tab = (typeof TABS)[number];
 
-export const TOTAL_FILTERS = ['all', 'full', 'leaders', 'starred'] as const;
+export const TOTAL_FILTERS = ['all', 'full', 'leaders', 'sandbag', 'starred'] as const;
 export type TotalFilterParam = (typeof TOTAL_FILTERS)[number];
 
 export const TEAM_PANELS = ['diag', 'sim', 'pk', 'hist'] as const;
@@ -64,7 +64,9 @@ export const boardRoute = createRoute({
     const tab = TABS.includes(s.tab as Tab) ? (s.tab as Tab) : undefined;
     const panel = TEAM_PANELS.includes(s.panel as TeamPanel) && s.panel !== 'diag' ? (s.panel as TeamPanel) : undefined;
     const filter =
-      s.filter === 'full' || s.filter === 'leaders' || s.filter === 'starred' ? s.filter : undefined;
+      s.filter === 'full' || s.filter === 'leaders' || s.filter === 'sandbag' || s.filter === 'starred'
+        ? s.filter
+        : undefined;
     const win =
       ACTIVITY_WINDOWS.includes(s.win as ActivityWindowParam) && s.win !== '24h'
         ? (s.win as ActivityWindowParam)

@@ -1,5 +1,7 @@
+import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
+import { detectSandbagSuspects } from '../../shared/insights.ts';
 import { ActivityPanel } from '../components/ActivityPanel.tsx';
 import { AnalysisPanel } from '../components/AnalysisPanel.tsx';
 import { DistributionPanel } from '../components/DistributionPanel.tsx';
@@ -7,12 +9,13 @@ import { Footer } from '../components/Footer.tsx';
 import { Header } from '../components/Header.tsx';
 import { HeroStrip } from '../components/HeroStrip.tsx';
 import { ProblemBoardView } from '../components/ProblemBoardView.tsx';
+import { SandbagWarningBanner } from '../components/SandbagWarningBanner.tsx';
 import { StarBar } from '../components/StarBar.tsx';
 import { TeamDialog } from '../components/TeamDialog.tsx';
 import { TotalBoardTable } from '../components/TotalBoardTable.tsx';
 import { EmptyState } from '../components/ui.tsx';
 import { unreadAlertStore } from '../lib/alerts.ts';
-import { hit } from '../lib/api.ts';
+import { fetchRecentChanges, hit } from '../lib/api.ts';
 import { useLive } from '../lib/live.tsx';
 import {
   boardRoute,
@@ -29,6 +32,18 @@ export function BoardPage() {
   const { data, error } = useLive();
   const unread = unreadAlertStore.use();
   const snap = data?.snap;
+
+  const changesSummaryQuery = useQuery({
+    queryKey: ['ict-changes-summary'],
+    queryFn: () => fetchRecentChanges({ limit: 40 }),
+    staleTime: 30_000,
+    enabled: Boolean(snap),
+  });
+
+  const sandbagSuspects = useMemo(
+    () => (snap ? detectSandbagSuspects(snap, changesSummaryQuery.data?.sandbagAlerts ?? []) : []),
+    [snap, changesSummaryQuery.data?.sandbagAlerts],
+  );
 
   const setSearch = useCallback(
     (patch: Partial<BoardSearch>, replace = true) => {
@@ -191,17 +206,26 @@ export function BoardPage() {
             <StarBar snap={snap} onOpenTeam={openTeam} onCompareTeams={openCompare} />
 
             {tab === 'total' && (
-              <TotalBoardTable
-                snap={snap}
-                query={search.q || ''}
-                filter={totalFilter}
-                mode={totalMode}
-                onQuery={(q) => setSearch({ q: q || undefined })}
-                onFilter={(f) => setSearch({ filter: f === 'all' ? undefined : f })}
-                onMode={(m) => setSearch({ view: m === 'matrix' ? 'matrix' : undefined })}
-                onOpenTeam={openTeam}
-                onPickProblem={pickProblem}
-              />
+              <>
+                <SandbagWarningBanner
+                  suspects={sandbagSuspects}
+                  onOpenTeamHistory={openTeamHistory}
+                  onOpenActivity={() => setSearch({ tab: 'activity' }, false)}
+                />
+                <TotalBoardTable
+                  snap={snap}
+                  query={search.q || ''}
+                  filter={totalFilter}
+                  mode={totalMode}
+                  sandbagSuspects={sandbagSuspects}
+                  onQuery={(q) => setSearch({ q: q || undefined })}
+                  onFilter={(f) => setSearch({ filter: f === 'all' ? undefined : f })}
+                  onMode={(m) => setSearch({ view: m === 'matrix' ? 'matrix' : undefined })}
+                  onOpenTeam={openTeam}
+                  onOpenTeamHistory={openTeamHistory}
+                  onPickProblem={pickProblem}
+                />
+              </>
             )}
 
             {tab === 'problem' && (
@@ -209,9 +233,11 @@ export function BoardPage() {
                 snap={snap}
                 slug={activeProblemSlug}
                 query={search.q || ''}
+                sandbagSuspects={sandbagSuspects}
                 onPickProblem={(slug) => setSearch({ op: slug, q: undefined }, false)}
                 onQuery={(q) => setSearch({ q: q || undefined })}
                 onOpenTeam={openTeam}
+                onOpenTeamHistory={openTeamHistory}
               />
             )}
 

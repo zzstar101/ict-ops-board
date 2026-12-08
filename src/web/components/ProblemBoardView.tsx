@@ -1,7 +1,14 @@
 import { useMemo, useState } from 'react';
 import { csvFilename, problemRowsToCsv } from '../../shared/csv.ts';
 import { fmtInt, fmtPct, fmtRatio, fmtScore, fmtTime, fmtUs, toMs } from '../../shared/format.ts';
-import { isPassTestcase, searchProblemRows, visibleCaseLeaders, visibleEfficiencyOf } from '../../shared/insights.ts';
+import {
+  isPassTestcase,
+  searchProblemRows,
+  visibleCaseLeaders,
+  visibleEfficiencyOf,
+  type SandbagSuspectProblem,
+  type SandbagSuspectTeam,
+} from '../../shared/insights.ts';
 import type { ProblemBoard, ProblemRow, Snapshot } from '../../shared/types.ts';
 import { downloadCsv, hit } from '../lib/api.ts';
 import { useStars } from '../lib/stars.ts';
@@ -28,16 +35,20 @@ export function ProblemBoardView({
   snap,
   slug,
   query,
+  sandbagSuspects = [],
   onPickProblem,
   onQuery,
   onOpenTeam,
+  onOpenTeamHistory,
 }: {
   snap: Snapshot;
   slug: string;
   query: string;
+  sandbagSuspects?: SandbagSuspectTeam[];
   onPickProblem: (slug: string) => void;
   onQuery: (q: string) => void;
   onOpenTeam: (teamKey: string) => void;
+  onOpenTeamHistory?: (teamKey: string) => void;
 }) {
   const [limit, setLimit] = useState(100);
   const [hideFailed, setHideFailed] = useState(false);
@@ -53,6 +64,16 @@ export function ProblemBoardView({
 
   const failedCount = useMemo(() => (board ? board.rows.filter(isRowFailed).length : 0), [board]);
   const caseLeaders = useMemo(() => (board ? visibleCaseLeaders(board) : []), [board]);
+
+  const opSandbagMap = useMemo(() => {
+    const map = new Map<string, { team: SandbagSuspectTeam; item: SandbagSuspectProblem }>();
+    if (!board) return map;
+    for (const s of sandbagSuspects) {
+      const hit = s.items.find((i) => i.slug === board.meta.slug);
+      if (hit) map.set(s.team.teamKey, { team: s, item: hit });
+    }
+    return map;
+  }, [board, sandbagSuspects]);
 
   const effMap = useMemo(() => {
     const map = new Map<string, ReturnType<typeof visibleEfficiencyOf>>();
@@ -317,6 +338,29 @@ export function ProblemBoardView({
         )}
       </div>
 
+      {/* Problem-specific Sandbag Warning Callout */}
+      {opSandbagMap.size > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--signal-border)] bg-[var(--signal-surface)] px-3.5 py-2 text-xs">
+          <span className="font-semibold text-[var(--signal)]">⚠ 本题藏分预警（{opSandbagMap.size} 队）：</span>
+          {[...opSandbagMap.values()].slice(0, 8).map(({ team, item }) => (
+            <button
+              key={team.team.teamKey}
+              type="button"
+              onClick={() => (onOpenTeamHistory ?? onOpenTeam)(team.team.teamKey)}
+              className="num cursor-pointer rounded border border-[var(--signal-border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--ink)] hover:border-[var(--signal)]"
+            >
+              <span className="font-semibold">{team.team.name}</span>
+              <span className="ml-1 text-[var(--signal)]">
+                {item.peakScore != null
+                  ? `峰${item.peakScore.toFixed(1)}→${item.currentScore > 0 ? item.currentScore.toFixed(1) : shortStatusLabel(item.currentStatus)}`
+                  : `曾过现${shortStatusLabel(item.currentStatus)}`}
+              </span>
+              <span className="ml-1 text-[var(--ink-3)]">估总#{team.estimatedRank}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Search & Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -462,6 +506,7 @@ export function ProblemBoardView({
                   const starred = starSet.has(r.teamKey);
                   const eff = effMap.get(r.teamKey) ?? visibleEfficiencyOf(r, meta.totalTestcases);
                   const failed = isRowFailed(r);
+                  const opSuspect = opSandbagMap.get(r.teamKey);
                   const estGap =
                     eff.estHid != null && eff.visibleEffPct != null
                       ? Math.round((eff.estHid - eff.visibleEffPct) * 10) / 10
@@ -493,6 +538,20 @@ export function ProblemBoardView({
                             >
                               {shortStatusLabel(r.status)}
                             </span>
+                          )}
+                          {opSuspect && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                (onOpenTeamHistory ?? onOpenTeam)(r.teamKey);
+                              }}
+                              className="num cursor-pointer rounded border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--signal)] hover:underline"
+                            >
+                              {opSuspect.item.peakScore != null
+                                ? `藏分 峰${opSuspect.item.peakScore.toFixed(1)}`
+                                : `藏分 估总#${opSuspect.team.estimatedRank}`}
+                            </button>
                           )}
                         </div>
                         <div className="mt-0.5 text-[11px] text-[var(--ink-3)]">

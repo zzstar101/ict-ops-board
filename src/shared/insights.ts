@@ -1,6 +1,6 @@
 // 纯函数分析模块：搜索、分数线、直方图、动态 tbest 效率分析、榜首争夺、提分 ROI 诊断、队伍 PK、提分沙盘、实时变化检测与近期动态。
 import { toMs } from './format.ts';
-import type { ProblemBoard, ProblemRow, Snapshot, TestcaseMetric, TotalRow, VisibleTestcase } from './types.ts';
+import type { ProblemBoard, ProblemRow, SandbagAlert, Snapshot, TestcaseMetric, TotalRow, VisibleTestcase } from './types.ts';
 
 export const TIER_RANKS = [1, 3, 10, 20, 50, 100, 200, 500] as const;
 
@@ -917,4 +917,190 @@ export function simulateTeamWhatIf(
     stolenCrowns,
     perProblem,
   };
+}
+
+/** 明显藏分 / 异常回撤综合预警（合并服务端观测峰值回撤 + 官方曾过题现 0 分 + 高均分异常低分） */
+export type SandbagReason = 'peak_drop' | 'passed_now_zero' | 'score_outlier';
+export type SandbagConfidence = 'confirmed' | 'high';
+
+export interface SandbagSuspectProblem {
+  slug: string;
+  title: string;
+  difficulty: number;
+  currentScore: number;
+  currentStatus: string;
+  peakScore: number | null;
+  estScore: number;
+  estWeightedGain: number;
+  reason: SandbagReason;
+}
+
+export interface SandbagSuspectTeam {
+  team: TotalRow;
+  confidence: SandbagConfidence;
+  /** 合并已观测峰值与其余题均分反推的亮牌估算总分（不含潜在榜首抢夺） */
+  estimatedScore: number;
+  estimatedGain: number;
+  estimatedRank: number;
+  rankJump: number;
+  /** 其余正常正分题的加权均分 */
+  normalAvg: number | null;
+  items: SandbagSuspectProblem[];
+}
+
+export function detectSandbagSuspects(
+  snap: Snapshot,
+  serverAlerts: readonly SandbagAlert[] = [],
+): SandbagSuspectTeam[] {
+  const probBySlug = new Map(snap.problems.map((p) => [p.meta.slug, p]));
+  const peakAlertsByTeam = new Map<string, Map<string, SandbagAlert>>();
+  for (const a of serverAlerts) {
+    if (a.reason !== 'peak_drop' || a.peakScore == null) continue;
+    let map = peakAlertsByTeam.get(a.teamKey);
+    if (!map) {
+      map = new Map();
+      peakAlertsByTeam.set(a.teamKey, map);
+    }
+    map.set(a.slug, a);
+  }
+
+  const suspects: SandbagSuspectTeam[] = [];
+
+  for (const r of snap.total.rows) {
+    const teamPeakMap = peakAlertsByTeam.get(r.teamKey);
+    const posCells: { slug: string; title: string; diff: number; score: number }[] = [];
+    const zeroCells: { slug: string; title: string; diff: number; status: string }[] = [];
+
+    for (const pb of snap.problems) {
+      const c = r.problems[pb.meta.slug];
+      if (!c) continue;
+      if (c.score > 0) {
+        posCells.push({ slug: pb.meta.slug, title: pb.meta.title, diff: pb.meta.difficulty, score: c.score });
+      } else {
+        zeroCells.push({ slug: pb.meta.slug, title: pb.meta.title, diff: pb.meta.difficulty, status: c.status || '0分' });
+      }
+    }
+
+    // 正常正分题的加权均分与中位数（剔除明显异常低分再估均分）
+    const sortedPos = [...posCells].map((x) => x.score).sort((a, b) => a - b);
+    const posMedian = sortedPos.length ? sortedPos[Math.floor(sortedPos.length / 2)]! : null;
+    const normalPos =
+      posCells.length >= 6 && posMedian != null && posMedian >= 60
+        ? posCells.filter((x) => !(x.score < 20 && x.score < posMedian - 40))
+        : posCells;
+    const normalWeight = normalPos.reduce((s, x) => s + x.diff, 0);
+    const normalAvg =
+      normalWeight > 0 ? Math.round((normalPos.reduce((s, x) => s + x.score * x.diff, 0) / normalWeight) * 10) / 10 : null;
+
+    const items: SandbagSuspectProblem[] = [];
+    const seenSlugs = new Set<string>();
+
+    // 1) 服务端明确观测到的历史峰值回撤（最高置信度）
+    if (teamPeakMap) {
+      for (const [slug, alert] of teamPeakMap) {
+        const pb = probBySlug.get(slug);
+        if (!pb || alert.peakScore == null) continue;
+        const cur = r.problems[slug]?.score ?? 0;
+        const gain = Math.max(0, (alert.peakScore - cur) * pb.meta.difficulty);
+        if (gain < 20) continue;
+        seenSlugs.add(slug);
+        items.push({
+          slug,
+          title: pb.meta.title,
+          difficulty: pb.meta.difficulty,
+          currentScore: cur,
+          currentStatus: alert.currentStatus || (cur > 0 ? 'Pass' : '0分'),
+          peakScore: alert.peakScore,
+          estScore: alert.peakScore,
+          estWeightedGain: Math.round(gain * 100) / 100,
+          reason: 'peak_drop',
+        });
+      }
+    }
+
+    // 2) 官方 passCount > 当前有效正分题数：说明曾通过但最新提交为 0 分 / RE / TLE / WA / CE
+    const hiddenPassedCount = Math.max(0, r.passCount - posCells.length);
+    if (hiddenPassedCount > 0 && normalAvg != null && normalAvg >= 45) {
+      const remainingZero = zeroCells
+        .filter((z) => !seenSlugs.has(z.slug))
+        .sort((a, b) => b.diff - a.diff);
+      const countToPick = Math.max(0, hiddenPassedCount - items.filter((i) => i.currentScore <= 0).length);
+      for (const z of remainingZero.slice(0, countToPick)) {
+        const gain = Math.round(normalAvg * z.diff * 100) / 100;
+        seenSlugs.add(z.slug);
+        items.push({
+          slug: z.slug,
+          title: z.title,
+          difficulty: z.diff,
+          currentScore: 0,
+          currentStatus: z.status,
+          peakScore: null,
+          estScore: normalAvg,
+          estWeightedGain: gain,
+          reason: 'passed_now_zero',
+        });
+      }
+    }
+
+    // 3) 高均分队伍（≥6 题正分、中位数 ≥65）存在极低正分（<20 且低于中位数 45 分以上）
+    if (posCells.length >= 6 && posMedian != null && posMedian >= 65 && normalAvg != null) {
+      for (const pc of posCells) {
+        if (seenSlugs.has(pc.slug)) continue;
+        if (pc.score < 20 && pc.score < posMedian - 45) {
+          const gain = Math.round((normalAvg - pc.score) * pc.diff * 100) / 100;
+          if (gain < 60) continue;
+          seenSlugs.add(pc.slug);
+          items.push({
+            slug: pc.slug,
+            title: pc.title,
+            difficulty: pc.diff,
+            currentScore: pc.score,
+            currentStatus: 'Pass',
+            peakScore: null,
+            estScore: normalAvg,
+            estWeightedGain: gain,
+            reason: 'score_outlier',
+          });
+        }
+      }
+    }
+
+    if (!items.length) continue;
+
+    const estimatedGain = Math.round(items.reduce((s, x) => s + x.estWeightedGain, 0) * 100) / 100;
+    const estimatedScore = Math.round((r.score + estimatedGain) * 100) / 100;
+    const estimatedRank =
+      snap.total.rows.filter((x) => x.teamKey !== r.teamKey && x.score > estimatedScore + 1e-6).length + 1;
+    const rankJump = Math.max(0, r.rank - estimatedRank);
+
+    const hasPeakDrop = items.some((i) => i.reason === 'peak_drop');
+    const hasPassedZero = items.some((i) => i.reason === 'passed_now_zero');
+
+    // 只把“明显藏分 / 有实质排名威胁”的队伍贴出来做预警，避免尾部噪音刷屏
+    const isObvious =
+      (hasPeakDrop && (estimatedGain >= 60 || estimatedRank <= 120)) ||
+      (hasPassedZero && (estimatedRank <= 50 || (r.rank <= 150 && estimatedGain >= 130))) ||
+      (!hasPeakDrop && !hasPassedZero && estimatedRank <= 60 && estimatedGain >= 100);
+
+    if (!isObvious) continue;
+
+    const confidence: SandbagConfidence =
+      hasPeakDrop || (hasPassedZero && (estimatedRank <= 30 || estimatedGain >= 180)) ? 'confirmed' : 'high';
+
+    suspects.push({
+      team: r,
+      confidence,
+      estimatedScore,
+      estimatedGain,
+      estimatedRank,
+      rankJump,
+      normalAvg,
+      items,
+    });
+  }
+
+  return suspects.sort((a, b) => {
+    if (a.confidence !== b.confidence) return a.confidence === 'confirmed' ? -1 : 1;
+    return a.estimatedRank - b.estimatedRank || b.estimatedGain - a.estimatedGain;
+  });
 }

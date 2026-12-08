@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { csvFilename, totalRowsToCsv } from '../../shared/csv.ts';
 import { fmtInt, fmtScore, timeAgo, toMs } from '../../shared/format.ts';
-import { searchTotalRows } from '../../shared/insights.ts';
+import { searchTotalRows, type SandbagSuspectTeam } from '../../shared/insights.ts';
 import type { ProblemBoard, Snapshot, TotalRow } from '../../shared/types.ts';
 import { downloadCsv, hit } from '../lib/api.ts';
 import { CHANGE_TTL_MS, changesStore } from '../lib/live.tsx';
@@ -18,20 +18,24 @@ export function TotalBoardTable({
   query,
   filter,
   mode,
+  sandbagSuspects = [],
   onQuery,
   onFilter,
   onMode,
   onOpenTeam,
+  onOpenTeamHistory,
   onPickProblem,
 }: {
   snap: Snapshot;
   query: string;
   filter: TotalFilterParam;
   mode: ViewMode;
+  sandbagSuspects?: SandbagSuspectTeam[];
   onQuery: (q: string) => void;
   onFilter: (f: TotalFilterParam) => void;
   onMode: (m: ViewMode) => void;
   onOpenTeam: (teamKey: string) => void;
+  onOpenTeamHistory?: (teamKey: string) => void;
   onPickProblem: (slug: string) => void;
 }) {
   const [sortKey, setSortKey] = useState<TotalSortKey>('score');
@@ -40,6 +44,11 @@ export function TotalBoardTable({
   const { set: starSet, toggle } = useStars();
   const changes = changesStore.use();
   const probCount = snap.problems.length;
+
+  const suspectMap = useMemo(
+    () => new Map(sandbagSuspects.map((s) => [s.team.teamKey, s])),
+    [sandbagSuspects],
+  );
 
   const toggleSort = (key: TotalSortKey) => {
     if (sortKey === key) {
@@ -81,6 +90,7 @@ export function TotalBoardTable({
     let rows = searchTotalRows(snap.total.rows, query);
     if (filter === 'full') rows = rows.filter((r) => probCount > 0 && r.passCount >= probCount);
     else if (filter === 'leaders') rows = rows.filter((r) => r.leaderCount > 0);
+    else if (filter === 'sandbag') rows = rows.filter((r) => suspectMap.has(r.teamKey));
     else if (filter === 'starred') rows = rows.filter((r) => starSet.has(r.teamKey));
 
     if (sortKey === 'score' && !sortAsc) return rows;
@@ -109,7 +119,7 @@ export function TotalBoardTable({
       return a.rank - b.rank;
     });
     return sorted;
-  }, [snap.total.rows, probCount, query, filter, starSet, sortKey, sortAsc]);
+  }, [snap.total.rows, probCount, query, filter, starSet, suspectMap, sortKey, sortAsc]);
 
   const shown = filtered.slice(0, limit);
   const topScore = snap.total.rows[0]?.score ?? 0;
@@ -144,6 +154,7 @@ export function TotalBoardTable({
                 ['all', '全部'],
                 ['full', `${probCount}题全通`],
                 ['leaders', '手握榜首'],
+                ...(sandbagSuspects.length > 0 ? ([['sandbag', `藏分预警 (${sandbagSuspects.length})`]] as const) : []),
                 ['starred', `已关注${starSet.size ? ` (${starSet.size})` : ''}`],
               ] as const
             ).map(([k, lbl]) => (
@@ -277,6 +288,7 @@ export function TotalBoardTable({
                     const prev = i > 0 ? shown[i - 1] : null;
                     const diff = recentDiffs.get(r.teamKey);
                     const starred = starSet.has(r.teamKey);
+                    const suspect = suspectMap.get(r.teamKey);
                     const gapLabel =
                       r.rank === 1
                         ? snap.total.rows[1]
@@ -306,6 +318,19 @@ export function TotalBoardTable({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-medium text-[var(--ink)]">{r.name}</span>
                             <CrownPill bonus={r.leaderBonus} count={r.leaderCount} />
+                            {suspect && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  (onOpenTeamHistory ?? onOpenTeam)(r.teamKey);
+                                }}
+                                title={`疑似藏分：${suspect.items.map((x) => `${x.title}(${x.peakScore != null ? `峰${x.peakScore.toFixed(1)}` : `现${x.currentStatus}`})`).join('、')} · 估算亮牌 ${fmtScore(suspect.estimatedScore)}（约 #${suspect.estimatedRank}）`}
+                                className="num cursor-pointer rounded border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--signal)] hover:underline"
+                              >
+                                藏分 估#{suspect.estimatedRank}
+                              </button>
+                            )}
                             {diff && diff.scoreDelta > 0 && (
                               <span className="num rounded bg-[var(--pass-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--pass)]">
                                 +{fmtScore(diff.scoreDelta)}
@@ -401,6 +426,7 @@ export function TotalBoardTable({
                 <tbody>
                   {shown.map((r) => {
                     const starred = starSet.has(r.teamKey);
+                    const suspect = suspectMap.get(r.teamKey);
                     const stickyBg = starred
                       ? 'bg-[var(--signal-surface)] group-hover:bg-[var(--surface-hover)]'
                       : 'bg-[var(--surface)] group-hover:bg-[var(--surface-hover)]';
@@ -429,6 +455,14 @@ export function TotalBoardTable({
                           {r.leaderBonus > 0 && (
                             <span className="ml-1.5">
                               <CrownPill bonus={r.leaderBonus} />
+                            </span>
+                          )}
+                          {suspect && (
+                            <span
+                              className="num ml-1 rounded border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1 py-0.5 text-[9.5px] font-semibold text-[var(--signal)]"
+                              title={`疑似藏分 · 估算亮牌 #${suspect.estimatedRank} (${fmtScore(suspect.estimatedScore)})`}
+                            >
+                              藏分
                             </span>
                           )}
                         </td>
