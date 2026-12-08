@@ -1,4 +1,5 @@
 // 榜单 → CSV（UTF-8 BOM + RFC 4180 CRLF + Excel 公式注入防护；服务端与前端降级模式共用）
+import { visibleEfficiencyOf } from './insights.ts';
 import type { ProblemBoard, ProblemRow, TotalRow } from './types.ts';
 
 const esc = (v: unknown) => {
@@ -61,6 +62,9 @@ export function problemRowsToCsv(board: ProblemBoard, rows: ProblemRow[] = board
     'submitter',
     'score',
     'weightedScore',
+    'visibleEffPct',
+    'estHid',
+    'hiddenDelta',
     'status',
     'submittedAt',
     ...tcHeaders,
@@ -68,6 +72,7 @@ export function problemRowsToCsv(board: ProblemBoard, rows: ProblemRow[] = board
   ];
   const lines = [head.map(esc).join(',')];
   for (const r of rows) {
+    const eff = visibleEfficiencyOf(r, board.meta.totalTestcases);
     const tcCells = board.meta.visibleTestcases.flatMap((_, i) => {
       const m = r.testcases[i];
       return [m?.time ?? '', m?.ratio ?? ''];
@@ -80,6 +85,9 @@ export function problemRowsToCsv(board: ProblemBoard, rows: ProblemRow[] = board
         safeText(r.submitter),
         r.score,
         Math.round(r.score * board.meta.difficulty * 100) / 100,
+        eff.visibleEffPct ?? '',
+        eff.estHid ?? '',
+        eff.hiddenDelta ?? '',
         r.status ?? 'Pass',
         r.submittedAt ?? '',
         ...tcCells,

@@ -36,8 +36,8 @@ export const MCP_TOOLS = [
   },
   {
     name: 'ict_analyze_problem',
-    title: '算子榜首战局与公开用例 tbest',
-    desc: '总览全部算子的榜首归属与冠亚军分差；指定算子时返回 5 个公开用例的 tbest 持有者、前 10 名实测倍率与隐藏用例偏差。',
+    title: '算子榜首战局与公开用例 tbest / est_hid',
+    desc: '总览全部算子的榜首归属与冠亚军分差；指定算子时返回 5 个公开用例的 tbest 持有者、前 10 名实测倍率与反推隐藏分 est_hid。',
   },
   {
     name: 'ict_recent_activity',

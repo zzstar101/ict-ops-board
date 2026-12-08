@@ -8,7 +8,7 @@ import { useStars } from '../lib/stars.ts';
 import { SearchBox } from './SearchBox.tsx';
 import { CrownPill, cx, DifficultyBadge, EmptyState, RankMark, StarButton } from './ui.tsx';
 
-type ProbSortKey = 'score' | 'visEff' | 'hiddenDelta' | 'time' | `case:${number}`;
+type ProbSortKey = 'score' | 'estHid' | 'visEff' | 'hiddenDelta' | 'time' | `case:${number}`;
 
 export function shortStatusLabel(status: string | undefined): string {
   if (!status || status === 'Pass') return 'Pass';
@@ -57,7 +57,7 @@ export function ProblemBoardView({
   const effMap = useMemo(() => {
     const map = new Map<string, ReturnType<typeof visibleEfficiencyOf>>();
     if (!board) return map;
-    for (const r of board.rows) map.set(r.teamKey, visibleEfficiencyOf(r));
+    for (const r of board.rows) map.set(r.teamKey, visibleEfficiencyOf(r, board.meta.totalTestcases));
     return map;
   }, [board]);
 
@@ -99,6 +99,14 @@ export function ProblemBoardView({
     const sorted = [...rows];
     sorted.sort((a, b) => {
       if (sortKey === 'score') return (a.score - b.score) * dir || a.rank - b.rank;
+      if (sortKey === 'estHid') {
+        const ha = effMap.get(a.teamKey)?.estHid ?? null;
+        const hb = effMap.get(b.teamKey)?.estHid ?? null;
+        if (ha == null && hb == null) return a.rank - b.rank;
+        if (ha == null) return 1;
+        if (hb == null) return -1;
+        return (ha - hb) * dir || a.rank - b.rank;
+      }
       if (sortKey === 'visEff') {
         const ea = effMap.get(a.teamKey)?.visibleEffPct ?? null;
         const eb = effMap.get(b.teamKey)?.visibleEffPct ?? null;
@@ -361,7 +369,8 @@ export function ProblemBoardView({
             </button>
           ) : (
             <span>
-              点击表头可按 Case / 效率 / 隐藏偏差排序 · 有效 Pass 倍率 ≤1.05× <span className="text-[var(--pass)]">绿标</span>
+              est_hid = ({meta.totalTestcases}×得分 − {visible.length}×公开) / {Math.max(1, meta.totalTestcases - visible.length)} · 有效 Pass ≤1.05×{' '}
+              <span className="text-[var(--pass)]">绿标</span>
             </span>
           )}
         </div>
@@ -385,7 +394,7 @@ export function ProblemBoardView({
           <EmptyState>没有找到匹配的记录</EmptyState>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[920px] border-collapse text-left text-[12.5px]">
+            <table className="w-full min-w-[980px] border-collapse text-left text-[12.5px]">
               <thead>
                 <tr className="border-b border-[var(--rule)] text-[11px] font-medium text-[var(--ink-3)]">
                   <th className="w-10 py-2.5 pl-3 pr-1"></th>
@@ -398,10 +407,10 @@ export function ProblemBoardView({
                   </th>
                   <th
                     className="py-2.5 px-2 text-right"
-                    title="公开 5 用例平均效率 avg(100×tbest/t) 及与 50 用例总分的偏差（透视 45 个隐藏用例泛化表现）"
+                    title={`反推隐藏 ${Math.max(0, meta.totalTestcases - visible.length)} 用例均分 est_hid = (${meta.totalTestcases}×得分 − ${visible.length}×公开均分) / ${Math.max(1, meta.totalTestcases - visible.length)}；下方为相对公开均分的落差`}
                   >
-                    <button type="button" onClick={() => toggleSort('visEff')} className="cursor-pointer text-[var(--ink-2)] hover:text-[var(--ink)]">
-                      公开效率{sortArrow('visEff')}
+                    <button type="button" onClick={() => toggleSort('estHid')} className="cursor-pointer text-[var(--ink-2)] hover:text-[var(--signal)]">
+                      est_hid{sortArrow('estHid')}
                     </button>
                     <div>
                       <button
@@ -409,9 +418,18 @@ export function ProblemBoardView({
                         onClick={() => toggleSort('hiddenDelta')}
                         className="num cursor-pointer text-[10px] font-normal text-[var(--ink-3)] hover:text-[var(--ink)]"
                       >
-                        隐藏偏差{sortArrow('hiddenDelta')}
+                        偏差{sortArrow('hiddenDelta')}
                       </button>
                     </div>
+                  </th>
+                  <th
+                    className="py-2.5 px-2 text-right"
+                    title="公开 5 用例均分 avg(100×tbest/t) 及平均耗时倍率"
+                  >
+                    <button type="button" onClick={() => toggleSort('visEff')} className="cursor-pointer text-[var(--ink-2)] hover:text-[var(--ink)]">
+                      公开均分{sortArrow('visEff')}
+                    </button>
+                    <div className="num text-[10px] font-normal text-[var(--ink-3)]">均倍率</div>
                   </th>
                   {visible.map((tc, idx) => {
                     const key: ProbSortKey = `case:${idx}`;
@@ -442,8 +460,12 @@ export function ProblemBoardView({
               <tbody>
                 {shown.map((r) => {
                   const starred = starSet.has(r.teamKey);
-                  const eff = effMap.get(r.teamKey) ?? visibleEfficiencyOf(r);
+                  const eff = effMap.get(r.teamKey) ?? visibleEfficiencyOf(r, meta.totalTestcases);
                   const failed = isRowFailed(r);
+                  const estGap =
+                    eff.estHid != null && eff.visibleEffPct != null
+                      ? Math.round((eff.estHid - eff.visibleEffPct) * 10) / 10
+                      : eff.hiddenDelta;
                   return (
                     <tr
                       key={`${r.teamKey}-${r.rank}`}
@@ -484,24 +506,37 @@ export function ProblemBoardView({
                         </div>
                         <div className="text-[10.5px] text-[var(--ink-3)]">加权 {fmtScore(r.score * meta.difficulty)}</div>
                       </td>
-                      <td className="num py-2.5 px-2 text-right" title="公开 5 用例均效率 avg(100×tbest/t)；下方为「综合得分 − 公开效率」，负值越小说明 45 个隐藏用例泛化越好">
-                        <div className="text-[12px] text-[var(--ink)]">
-                          {eff.visibleEffPct != null ? `${eff.visibleEffPct.toFixed(1)}%` : '—'}
+                      <td
+                        className="num py-2.5 px-2 text-right"
+                        title={
+                          eff.estHid != null
+                            ? `估算隐藏 ${Math.max(0, meta.totalTestcases - visible.length)} 用例均分 ${fmtScore(eff.estHid)}（相对公开均分 ${eff.visibleEffPct?.toFixed(1)} 落差 ${estGap != null ? `${estGap > 0 ? '+' : ''}${estGap.toFixed(1)}` : '—'}）`
+                            : '仅对全通过公开用例的有效提交估算 est_hid'
+                        }
+                      >
+                        <div className={cx('text-[12.5px] font-semibold', eff.estHid != null ? 'text-[var(--ink)]' : 'text-[var(--ink-3)]')}>
+                          {fmtScore(eff.estHid)}
                         </div>
                         <div
                           className={cx(
                             'text-[10.5px]',
-                            eff.hiddenDelta == null
+                            estGap == null
                               ? 'text-[var(--ink-3)]'
-                              : eff.hiddenDelta >= -8
+                              : estGap >= -8
                                 ? 'text-[var(--pass)]'
-                                : eff.hiddenDelta <= -18
+                                : estGap <= -18
                                   ? 'text-[var(--signal)]/85'
                                   : 'text-[var(--ink-3)]',
                           )}
                         >
-                          {eff.hiddenDelta != null ? `${eff.hiddenDelta > 0 ? '+' : ''}${eff.hiddenDelta.toFixed(1)}` : '—'}
+                          {estGap != null ? `${estGap > 0 ? '+' : ''}${estGap.toFixed(1)}` : '—'}
                         </div>
+                      </td>
+                      <td className="num py-2.5 px-2 text-right" title="公开 5 用例均分 avg(100×tbest/t) 及平均耗时倍率">
+                        <div className="text-[12px] text-[var(--ink-2)]">
+                          {eff.visibleEffPct != null ? eff.visibleEffPct.toFixed(1) : '—'}
+                        </div>
+                        <div className="text-[10.5px] text-[var(--ink-3)]">{fmtRatio(eff.avgRatio)}</div>
                       </td>
                       {visible.map((tc, idx) => {
                         const m = r.testcases[idx];

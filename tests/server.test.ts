@@ -130,6 +130,7 @@ describe('HTTP API, CSV & MCP integration', () => {
     expect(totalCsv).toContain('ConcatD(x3)');
 
     const probCsv = problemRowsToCsv(snap.problems[0]!);
+    expect(probCsv).toContain('visibleEffPct,estHid,hiddenDelta');
     expect(probCsv).toContain('case1_us,case1_ratio');
     expect(probCsv).toContain('3.55,1.014');
   });
@@ -243,11 +244,14 @@ describe('HTTP API, CSV & MCP integration', () => {
       const teamData = teamDiag.structuredContent as any;
       expect(teamData.ok).toBe(true);
       expect(teamData.total.leaderBonus).toBe(30);
+      expect(typeof teamData.problems[0].estHid).toBe('number');
 
       const cmpRes = await client.callTool({ name: 'ict_compare_teams', arguments: { teamA: '4871', teamB: 'Beta' } });
       const cmpData = cmpRes.structuredContent as any;
       expect(cmpData.ok).toBe(true);
       expect(cmpData.summary.totalDiff).toBeCloseTo(48.84, 2);
+      expect(typeof cmpData.problems[0].estHidA).toBe('number');
+      expect(typeof cmpData.problems[0].estHidDiff).toBe('number');
 
       const actRes = await client.callTool({ name: 'ict_recent_activity', arguments: { hours: 4 } });
       const actData = actRes.structuredContent as any;

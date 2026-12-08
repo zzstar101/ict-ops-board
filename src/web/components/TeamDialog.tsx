@@ -362,8 +362,8 @@ export function TeamDialog({
                         <th className="py-2 px-2 text-right">单题分 / 榜首分</th>
                         <th className="py-2 px-2 text-right">加权贡献</th>
                         <th className="py-2 px-2 text-right">追平榜首增量</th>
-                        <th className="py-2 px-2 text-right" title="公开 5 用例均效率 avg(100×tbest/t) 与隐藏偏差">
-                          公开效率 / 偏差
+                        <th className="py-2 px-2 text-right" title="反推隐藏 45 用例均分 est_hid = (50×得分 − 5×公开) / 45 及公开 5 用例均分">
+                          est_hid / 公开
                         </th>
                         <th className="py-2 pl-2 text-right">更新时间</th>
                       </tr>
@@ -449,25 +449,29 @@ export function TeamDialog({
                                 )}
                               </td>
                               <td className="num py-2 px-2 text-right text-xs">
-                                {item.visibleEffPct != null ? (
+                                {item.estHid != null || item.visibleEffPct != null ? (
                                   <div>
-                                    <span className="text-[var(--ink)]">{item.visibleEffPct.toFixed(1)}%</span>
-                                    <span
-                                      className={cx(
-                                        'ml-1 text-[10.5px]',
-                                        item.hiddenDelta != null && item.hiddenDelta >= -8
-                                          ? 'text-[var(--pass)]'
-                                          : item.hiddenDelta != null && item.hiddenDelta <= -18
-                                            ? 'text-[var(--signal)]/85'
-                                            : 'text-[var(--ink-3)]',
+                                    <div className="font-semibold text-[var(--ink)]">
+                                      {item.estHid != null ? fmtScore(item.estHid) : '—'}
+                                    </div>
+                                    <div className="text-[10.5px] text-[var(--ink-3)]">
+                                      公开 {item.visibleEffPct != null ? item.visibleEffPct.toFixed(1) : '—'}
+                                      {item.estHid != null && item.visibleEffPct != null && (
+                                        <span
+                                          className={cx(
+                                            'ml-1',
+                                            item.estHid - item.visibleEffPct >= -8
+                                              ? 'text-[var(--pass)]'
+                                              : item.estHid - item.visibleEffPct <= -18
+                                                ? 'text-[var(--signal)]/85'
+                                                : 'text-[var(--ink-3)]',
+                                          )}
+                                        >
+                                          ({item.estHid - item.visibleEffPct > 0 ? '+' : ''}
+                                          {(item.estHid - item.visibleEffPct).toFixed(1)})
+                                        </span>
                                       )}
-                                    >
-                                      (
-                                      {item.hiddenDelta != null
-                                        ? `${item.hiddenDelta > 0 ? '+' : ''}${item.hiddenDelta.toFixed(1)}`
-                                        : fmtRatio(item.avgTestcaseRatio)}
-                                      )
-                                    </span>
+                                    </div>
                                   </div>
                                 ) : (
                                   <span className="text-[var(--ink-3)]">—</span>
@@ -896,18 +900,23 @@ export function TeamDialog({
                                     <DifficultyBadge difficulty={it.difficulty} compact />
                                   </td>
                                   <td className="num py-2 px-2 text-right">
-                                    <span className={it.scoreDiff > 0 ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-2)]'}>
-                                      {fmtScore(it.scoreA)}
-                                    </span>
-                                    {it.rankA != null && (
-                                      <span className="ml-1 text-[10.5px] text-[var(--ink-3)]">
-                                        #{it.rankA}
-                                        {it.isLeaderA ? '👑' : ''}
+                                    <div>
+                                      <span className={it.scoreDiff > 0 ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-2)]'}>
+                                        {fmtScore(it.scoreA)}
                                       </span>
+                                      {it.rankA != null && (
+                                        <span className="ml-1 text-[10.5px] text-[var(--ink-3)]">
+                                          #{it.rankA}
+                                          {it.isLeaderA ? '👑' : ''}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {it.estHidA != null && (
+                                      <div className="text-[10px] text-[var(--ink-3)]">估隐 {fmtScore(it.estHidA)}</div>
                                     )}
                                   </td>
                                   <td className="num py-2 px-2 text-right text-xs">
-                                    <span
+                                    <div
                                       className={
                                         it.scoreDiff > 0.005
                                           ? 'font-medium text-[var(--pass)]'
@@ -921,17 +930,27 @@ export function TeamDialog({
                                         : it.scoreDiff < -0.005
                                           ? fmtScore(it.scoreDiff)
                                           : '0.00'}
-                                    </span>
+                                    </div>
+                                    {it.estHidDiff != null && (
+                                      <div className="text-[10px] text-[var(--ink-3)]">
+                                        估隐 {it.estHidDiff > 0 ? `+${fmtScore(it.estHidDiff)}` : fmtScore(it.estHidDiff)}
+                                      </div>
+                                    )}
                                   </td>
                                   <td className="num py-2 px-2 text-right">
-                                    <span className={it.scoreDiff < 0 ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-2)]'}>
-                                      {fmtScore(it.scoreB)}
-                                    </span>
-                                    {it.rankB != null && (
-                                      <span className="ml-1 text-[10.5px] text-[var(--ink-3)]">
-                                        #{it.rankB}
-                                        {it.isLeaderB ? '👑' : ''}
+                                    <div>
+                                      <span className={it.scoreDiff < 0 ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-2)]'}>
+                                        {fmtScore(it.scoreB)}
                                       </span>
+                                      {it.rankB != null && (
+                                        <span className="ml-1 text-[10.5px] text-[var(--ink-3)]">
+                                          #{it.rankB}
+                                          {it.isLeaderB ? '👑' : ''}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {it.estHidB != null && (
+                                      <div className="text-[10px] text-[var(--ink-3)]">估隐 {fmtScore(it.estHidB)}</div>
                                     )}
                                   </td>
                                   <td className="num py-2 pl-2 text-right font-semibold">

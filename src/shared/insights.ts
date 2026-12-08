@@ -31,30 +31,46 @@ export function isPassTestcase(t: TestcaseMetric | null | undefined): boolean {
 }
 
 /**
- * 基于公开 5 个用例的动态 tbest 均效率：avg(100 × tbest / time) = avg(100 / ratio)。
+ * 基于公开 V 个用例的动态 tbest 均效率：avg(100 × tbest / time) = avg(100 / ratio)，
+ * 并按等权 50 用例模型反推隐藏 (N - V) 个用例的平均得分：
+ *   est_hid = (N * score - V * visibleEff) / (N - V)
  * 仅统计 Pass 且耗时有效的用例，避免 Compile Error / Wrong Answer / Skipped 的 0 耗时污染统计。
  */
-export function visibleEfficiencyOf(row: ProblemRow): {
-  /** 公开用例折算效率（0..100%） */
+export function visibleEfficiencyOf(
+  row: ProblemRow,
+  totalTestcases = 50,
+): {
+  /** 公开用例折算均分（0..100） */
   visibleEffPct: number | null;
+  /** 反推的隐藏用例平均得分 est_hid（0..100；需全部公开用例有效 Pass 且 totalTestcases > 公开数） */
+  estHid: number | null;
   /** 综合得分 − 公开均效率（负值越大说明隐藏用例明显拖后腿，接近 0 或为正说明隐藏用例泛化极强） */
   hiddenDelta: number | null;
   /** 公开用例平均耗时倍率（time / tbest） */
   avgRatio: number | null;
 } {
   if ((row.status && row.status !== 'Pass') || row.score <= 0) {
-    return { visibleEffPct: null, hiddenDelta: null, avgRatio: null };
+    return { visibleEffPct: null, estHid: null, hiddenDelta: null, avgRatio: null };
   }
   const ratios = row.testcases
     .filter((t) => isPassTestcase(t))
     .map((t) => t.ratio)
     .filter((x): x is number => x != null && Number.isFinite(x) && x > 0);
-  if (!ratios.length) return { visibleEffPct: null, hiddenDelta: null, avgRatio: null };
+  if (!ratios.length) return { visibleEffPct: null, estHid: null, hiddenDelta: null, avgRatio: null };
   const eff = ratios.reduce((s, r) => s + Math.min(100, 100 / r), 0) / ratios.length;
   const avgRatio = ratios.reduce((s, r) => s + r, 0) / ratios.length;
   const visibleEffPct = Math.round(eff * 10) / 10;
   const hiddenDelta = Math.round((row.score - visibleEffPct) * 10) / 10;
-  return { visibleEffPct, hiddenDelta, avgRatio: Math.round(avgRatio * 1000) / 1000 };
+
+  const visibleCount = row.testcases.length;
+  const hiddenCount = totalTestcases - visibleCount;
+  let estHid: number | null = null;
+  if (visibleCount > 0 && hiddenCount > 0 && ratios.length === visibleCount) {
+    const rawEst = (totalTestcases * row.score - visibleCount * eff) / hiddenCount;
+    estHid = Math.round(Math.min(100, Math.max(0, rawEst)) * 100) / 100;
+  }
+
+  return { visibleEffPct, estHid, hiddenDelta, avgRatio: Math.round(avgRatio * 1000) / 1000 };
 }
 
 export interface Cutoff {
@@ -191,6 +207,8 @@ export interface ProblemDiagnosis {
   avgTestcaseRatio: number | null;
   /** 公开 5 用例均效率 (avg 100 * tbest / time) */
   visibleEffPct: number | null;
+  /** 反推的隐藏用例平均得分 est_hid */
+  estHid: number | null;
   /** 综合得分 − 公开均效率（透视 45 个隐藏用例泛化偏差） */
   hiddenDelta: number | null;
   submittedAt: string | null;
@@ -227,7 +245,9 @@ export function diagnoseTeam(snap: Snapshot, teamKey: string): {
         : isLeader
           ? 0
           : Math.round(((leader.score - (score ?? 0)) * diff + crownBonus) * 100) / 100;
-    const eff = row ? visibleEfficiencyOf(row) : { visibleEffPct: null, hiddenDelta: null, avgRatio: null };
+    const eff = row
+      ? visibleEfficiencyOf(row, pb.meta.totalTestcases)
+      : { visibleEffPct: null, estHid: null, hiddenDelta: null, avgRatio: null };
     return {
       slug: pb.meta.slug,
       title: pb.meta.title,
@@ -244,6 +264,7 @@ export function diagnoseTeam(snap: Snapshot, teamKey: string): {
       weightPerPoint: diff,
       avgTestcaseRatio: eff.avgRatio,
       visibleEffPct: eff.visibleEffPct,
+      estHid: eff.estHid,
       hiddenDelta: eff.hiddenDelta,
       submittedAt: row?.submittedAt ?? null,
       submitter: row?.submitter ?? null,
@@ -667,6 +688,11 @@ export interface TeamCompareProblem {
   netDiff: number;
   submitterA: string | null;
   submitterB: string | null;
+  visibleEffA: number | null;
+  visibleEffB: number | null;
+  estHidA: number | null;
+  estHidB: number | null;
+  estHidDiff: number | null;
   testcasesA: TestcaseMetric[];
   testcasesB: TestcaseMetric[];
   visibleTestcases: VisibleTestcase[];
@@ -714,6 +740,12 @@ export function compareTeams(snap: Snapshot, keyA: string, keyB: string): TeamCo
     else if (scoreDiff < -0.005) winsB += 1;
     else ties += 1;
 
+    const effA = rowA ? visibleEfficiencyOf(rowA, pb.meta.totalTestcases) : null;
+    const effB = rowB ? visibleEfficiencyOf(rowB, pb.meta.totalTestcases) : null;
+    const estHidA = effA?.estHid ?? null;
+    const estHidB = effB?.estHid ?? null;
+    const estHidDiff = estHidA != null && estHidB != null ? Math.round((estHidA - estHidB) * 100) / 100 : null;
+
     return {
       slug: pb.meta.slug,
       title: pb.meta.title,
@@ -731,6 +763,11 @@ export function compareTeams(snap: Snapshot, keyA: string, keyB: string): TeamCo
       netDiff,
       submitterA: rowA?.submitter ?? null,
       submitterB: rowB?.submitter ?? null,
+      visibleEffA: effA?.visibleEffPct ?? null,
+      visibleEffB: effB?.visibleEffPct ?? null,
+      estHidA,
+      estHidB,
+      estHidDiff,
       testcasesA: rowA?.testcases ?? [],
       testcasesB: rowB?.testcases ?? [],
       visibleTestcases: pb.meta.visibleTestcases,

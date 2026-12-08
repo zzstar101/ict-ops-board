@@ -210,10 +210,29 @@ describe('ICT scoring enrichment & insights', () => {
     expect(tbestDiffs.some((d) => d.kind === 'tbest' && d.boardId === 'concatd')).toBe(true);
     expect(tbestDiffs.filter((d) => d.kind === 'submit')).toHaveLength(0);
 
-    // 3) visibleEfficiencyOf & headroomTo100
-    const eff = visibleEfficiencyOf(prev.problems[0]!.rows[0]!);
+    // 3) visibleEfficiencyOf (including estHid) & headroomTo100
+    const eff = visibleEfficiencyOf(prev.problems[0]!.rows[0]!, 50);
     expect(eff.visibleEffPct).toBeCloseTo(97.2, 0);
+    // 1 visible case at ~97.18, 49 hidden cases -> (50*80 - 1*97.1817)/49 = 79.65
+    expect(eff.estHid).toBeCloseTo(79.65, 1);
     expect(operatorBattles(prev.problems)[0]!.headroomTo100).toBe(20);
+
+    // 4) Exact 5 visible + 45 hidden est_hid formula check
+    const fiveCaseRow = {
+      ...prev.problems[0]!.rows[0]!,
+      score: 84.91,
+      testcases: [
+        { time: 3.66, ratio: 100 / 92 },
+        { time: 3.66, ratio: 100 / 92 },
+        { time: 3.66, ratio: 100 / 92 },
+        { time: 3.66, ratio: 100 / 92 },
+        { time: 3.66, ratio: 100 / 92 },
+      ],
+    };
+    const fiveEff = visibleEfficiencyOf(fiveCaseRow, 50);
+    expect(fiveEff.visibleEffPct).toBe(92);
+    // (50 * 84.91 - 5 * 92) / 45 = 3785.5 / 45 = 84.1222... -> 84.12
+    expect(fiveEff.estHid).toBe(84.12);
   });
 
   test('ignores failed testcases in visibleEfficiencyOf & visibleCaseLeaders, and fixes nearSweepTeams 0-score cells', () => {

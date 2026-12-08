@@ -237,16 +237,22 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
           offset: args.offset,
           limit: args.limit,
           hasMore: args.offset + page.length < rows.length,
-          rows: page.map((r) => ({
-            rank: r.rank,
-            teamKey: r.teamKey,
-            displayId: r.displayId,
-            name: r.name,
-            submitter: r.submitter,
-            score: r.score,
-            submittedAt: r.submittedAt,
-            testcases: r.testcases,
-          })),
+          rows: page.map((r) => {
+            const eff = visibleEfficiencyOf(r, pb.meta.totalTestcases);
+            return {
+              rank: r.rank,
+              teamKey: r.teamKey,
+              displayId: r.displayId,
+              name: r.name,
+              submitter: r.submitter,
+              score: r.score,
+              visibleEffPct: eff.visibleEffPct,
+              estHid: eff.estHid,
+              hiddenDelta: eff.hiddenDelta,
+              submittedAt: r.submittedAt,
+              testcases: r.testcases,
+            };
+          }),
         };
       }),
   );
@@ -401,7 +407,7 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
           visibleCaseLeaders: visibleCaseLeaders(pb),
           top10: pb.rows.slice(0, 10).map((r) => ({
             ...r,
-            ...visibleEfficiencyOf(r),
+            ...visibleEfficiencyOf(r, pb.meta.totalTestcases),
           })),
         };
       }),
