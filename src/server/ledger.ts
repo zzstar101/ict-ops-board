@@ -255,22 +255,22 @@ export function classifySubmissionSignal(input: {
     };
   }
 
-  // 1) 高分主动回撤至 0 分/异常状态 或 主动大降分（典型藏后手 / 侧信道探测）
-  if (prevScore != null && prevScore >= 30 && isFailed) {
+  // 1) 明确观测到高分后仍为 Pass（得分 > 0）却主动大幅降分（排除 CE/WA/RE/TLE 报错提交）
+  if (!isFailed && prevScore != null && prevScore >= 30 && scoreDelta != null && scoreDelta <= -8) {
     return {
       signal: 'sandbag',
-      note: `Pass ${prevScore.toFixed(2)} → ${shortSt(status)} 0.00（疑藏后手或用 ${shortSt(status)} 探测）`,
-    };
-  }
-  if (prevScore != null && prevScore >= 30 && scoreDelta != null && scoreDelta <= -8) {
-    return {
-      signal: 'sandbag',
-      note: `${prevScore.toFixed(2)} → ${score.toFixed(2)}（主动回撤 ${scoreDelta.toFixed(2)}，疑藏后手）`,
+      note: `${prevScore.toFixed(2)} → ${score.toFixed(2)}（Pass 主动降分 ${scoreDelta.toFixed(2)}，疑藏后手）`,
     };
   }
 
-  // 2) 异常状态切换或 0 分连续探测（如 RE ↔ TLE ↔ WA 探测隐藏 shape / dtype）
+  // 2) 报错 / 异常状态提交或状态切换（RE / TLE / WA / CE，归类为 Probe/调试而非藏分）
   if (isFailed) {
+    if (prevScore != null && prevScore >= 30) {
+      return {
+        signal: 'probe',
+        note: `Pass ${prevScore.toFixed(2)} → ${shortSt(status)}（报错/调试或 Probe${subsDelta > 1 ? `，本轮 +${subsDelta} 次提交` : ''}）`,
+      };
+    }
     if (prevStatus && prevStatus !== status) {
       return {
         signal: 'probe',
@@ -279,7 +279,7 @@ export function classifySubmissionSignal(input: {
     }
     return {
       signal: 'probe',
-      note: `持续 ${shortSt(status)} 探测${subsDelta > 1 ? `（本轮 +${subsDelta} 次提交）` : ''}`,
+      note: `持续 ${shortSt(status)} 调试/探测${subsDelta > 1 ? `（本轮 +${subsDelta} 次提交）` : ''}`,
     };
   }
 
@@ -692,29 +692,26 @@ export class ChangeLedger {
     );
   }
 
-  /** 结合当前快照 + 历史峰值表，识别正在藏后手或处于异常回撤/探测中的队伍 */
+  /** 结合当前快照 + 历史峰值表，仅识别仍为有效 Pass（非 CE/WA/RE/TLE 报错）却明显降分藏后手的队伍 */
   computeSandbagAlerts(snap: Snapshot, limit = 60): SandbagAlert[] {
     const alerts: SandbagAlert[] = [];
-    const seen = new Set<string>();
     const totalByKey = new Map(snap.total.rows.map((r) => [r.teamKey, r]));
     const probBySlug = new Map(snap.problems.map((p) => [p.meta.slug, p]));
 
-    // 1) 明确观测到历史高分后主动大幅回撤（peak_score - current_score >= 5）
     const peakRows = this.db.query<PeakRowDb>('SELECT * FROM team_problem_peaks');
     for (const pr of peakRows) {
       const pb = probBySlug.get(pr.slug);
       const total = totalByKey.get(pr.team_key);
       if (!pb || !total) continue;
       const cell = total.problems[pr.slug];
-      const curScore = cell?.score ?? 0;
-      const curStatus = cell?.status ?? (curScore > 0 ? 'Pass' : '0分');
-      const drop = Math.round((Number(pr.peak_score) - curScore) * 100) / 100;
-      if (drop < 5) continue;
-      // 忽略小幅 tbest 引起的自然衰减（仅当当前非 Pass 或回撤 >= 12 分时判定疑似藏分）
-      if (curStatus === 'Pass' && drop < 12) continue;
+      if (!cell || cell.score <= 0) continue;
+      if (cell.status && cell.status !== 'Pass') continue;
 
-      const key = `${pr.team_key}:${pr.slug}`;
-      seen.add(key);
+      const curScore = cell.score;
+      const drop = Math.round((Number(pr.peak_score) - curScore) * 100) / 100;
+      // 仅对降幅 >= 10 分的 Pass 提交判为明显降分藏后手，过滤正常 tbest 微幅波动
+      if (drop < 10) continue;
+
       alerts.push({
         teamKey: total.teamKey,
         teamName: total.name,
@@ -724,7 +721,7 @@ export class ChangeLedger {
         problemTitle: pb.meta.title,
         difficulty: pb.meta.difficulty,
         currentScore: curScore,
-        currentStatus: curStatus,
+        currentStatus: 'Pass',
         peakScore: Number(pr.peak_score),
         peakEstHid: pr.peak_est_hid == null ? null : Number(pr.peak_est_hid),
         peakAt: Number(pr.peak_at),
@@ -734,39 +731,8 @@ export class ChangeLedger {
       });
     }
 
-    // 2) 官方 passCount > 当前有效正分题数：说明该队曾经通过，但最新提交为 0 分 / RE / TLE / WA / CE
-    for (const total of snap.total.rows) {
-      const posCount = Object.values(total.problems).filter((c) => c.score > 0).length;
-      if (total.passCount <= posCount) continue;
-      for (const pb of snap.problems) {
-        const cell = total.problems[pb.meta.slug];
-        if (!cell || cell.score > 0) continue;
-        const key = `${total.teamKey}:${pb.meta.slug}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        alerts.push({
-          teamKey: total.teamKey,
-          teamName: total.name,
-          totalRank: total.rank,
-          totalScore: total.score,
-          slug: pb.meta.slug,
-          problemTitle: pb.meta.title,
-          difficulty: pb.meta.difficulty,
-          currentScore: 0,
-          currentStatus: cell.status ?? '0分',
-          peakScore: null,
-          peakEstHid: null,
-          peakAt: null,
-          dropPoints: null,
-          weightedDrop: null,
-          reason: 'passed_now_zero',
-        });
-      }
-    }
-
     return alerts
       .sort((a, b) => {
-        if (a.reason !== b.reason) return a.reason === 'peak_drop' ? -1 : 1;
         if (a.weightedDrop != null && b.weightedDrop != null && Math.abs(b.weightedDrop - a.weightedDrop) > 0.1) {
           return b.weightedDrop - a.weightedDrop;
         }

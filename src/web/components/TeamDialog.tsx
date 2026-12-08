@@ -1103,8 +1103,6 @@ function TeamHistoryTab({
     const peakBySlug = new Map(peaks.map((p) => [p.slug, p]));
     let estPeakWeighted = 0;
     const pullbacks: { title: string; slug: string; difficulty: number; currentScore: number; status: string; peakScore: number | null }[] = [];
-    const posCount = Object.values(total.problems).filter((c) => c.score > 0).length;
-    const hasHiddenPassDrop = total.passCount > posCount;
 
     for (const pb of snap.problems) {
       const cell = total.problems[pb.meta.slug];
@@ -1114,7 +1112,8 @@ function TeamHistoryTab({
       const bestScore = Math.max(curScore, pk?.peakScore ?? 0);
       estPeakWeighted += bestScore * pb.meta.difficulty;
 
-      if (pk && pk.peakScore - curScore >= 8) {
+      // 仅对有效 Pass 却明显低于观测峰值的题目提示藏分回撤，排除 CE/WA/RE/TLE 报错提交
+      if (pk && curScore > 0 && curStatus === 'Pass' && pk.peakScore - curScore >= 10) {
         pullbacks.push({
           title: pb.meta.title,
           slug: pb.meta.slug,
@@ -1122,15 +1121,6 @@ function TeamHistoryTab({
           currentScore: curScore,
           status: curStatus,
           peakScore: pk.peakScore,
-        });
-      } else if (hasHiddenPassDrop && cell && cell.score <= 0) {
-        pullbacks.push({
-          title: pb.meta.title,
-          slug: pb.meta.slug,
-          difficulty: pb.meta.difficulty,
-          currentScore: 0,
-          status: curStatus,
-          peakScore: pk?.peakScore ?? null,
         });
       }
     }

@@ -315,9 +315,9 @@ describe('ICT scoring enrichment & insights', () => {
     expect(spreads[0]!.subsPerPass).toBe(6.3);
   });
 
-  test('detectSandbagSuspects flags peak_drop and passed_now_zero with projected score and rank', () => {
+  test('detectSandbagSuspects excludes error submissions and flags only Pass peak_drop / low outliers', () => {
     const snap = makeSnapshot();
-    // Make Alpha (t1) drop ConcatD (x3) to Runtime Error (0 pts) while passCount stays 2 -> score becomes 170
+    // 1) Make Alpha (t1) hit Runtime Error (0 pts) -> must NOT be shown in sandbag alerts!
     const alphaConcat = snap.problems[0]!.rows.find((r) => r.teamKey === 't1')!;
     alphaConcat.score = 0;
     alphaConcat.status = 'Runtime Error';
@@ -326,20 +326,11 @@ describe('ICT scoring enrichment & insights', () => {
     alphaTotal.score = 170;
     snap.total.rows = enrichTotalWithProblems(rankTotalRows(snap.total.rows), snap.problems);
 
-    // 1) Pure snapshot detection (passed_now_zero)
-    const fromSnap = detectSandbagSuspects(snap);
-    expect(fromSnap.some((s) => s.team.teamKey === 't1' && s.items[0]!.reason === 'passed_now_zero')).toBe(true);
-    const hit1 = fromSnap.find((s) => s.team.teamKey === 't1')!;
-    // Remaining LayerNormV3 = 85 -> est ConcatD = 85 -> gain 85*3 = 255 -> estScore 425 -> rank #1/#2
-    expect(hit1.estimatedGain).toBe(255);
-    expect(hit1.estimatedRank).toBeLessThan(hit1.team.rank);
-
-    // 2) Confirmed peak_drop alert overrides with exact peak score (88)
-    const fromServer = detectSandbagSuspects(snap, [
+    const errResult = detectSandbagSuspects(snap, [
       {
         teamKey: 't1',
         teamName: 'Alpha',
-        totalRank: hit1.team.rank,
+        totalRank: 2,
         totalScore: 170,
         slug: 'concatd',
         problemTitle: 'ConcatD',
@@ -354,10 +345,39 @@ describe('ICT scoring enrichment & insights', () => {
         reason: 'peak_drop',
       },
     ]);
-    const hit2 = fromServer.find((s) => s.team.teamKey === 't1')!;
-    expect(hit2.confidence).toBe('confirmed');
-    expect(hit2.items[0]!.reason).toBe('peak_drop');
-    expect(hit2.estimatedGain).toBe(264);
-    expect(hit2.estimatedRank).toBe(1);
+    expect(errResult.some((s) => s.team.teamKey === 't1')).toBe(false);
+
+    // 2) Now Alpha submits a low Pass (40.0) after having peaked at 88.0 -> MUST be flagged as confirmed!
+    alphaConcat.score = 40;
+    alphaConcat.status = 'Pass';
+    snap.problems[0]!.rows = rankProblemRows(snap.problems[0]!.rows);
+    snap.total.rows.find((r) => r.teamKey === 't1')!.score = 290;
+    snap.total.rows = enrichTotalWithProblems(rankTotalRows(snap.total.rows), snap.problems);
+
+    const passDrop = detectSandbagSuspects(snap, [
+      {
+        teamKey: 't1',
+        teamName: 'Alpha',
+        totalRank: 2,
+        totalScore: 290,
+        slug: 'concatd',
+        problemTitle: 'ConcatD',
+        difficulty: 3,
+        currentScore: 40,
+        currentStatus: 'Pass',
+        peakScore: 88,
+        peakEstHid: 87.5,
+        peakAt: Date.now(),
+        dropPoints: 48,
+        weightedDrop: 144,
+        reason: 'peak_drop',
+      },
+    ]);
+    const hit = passDrop.find((s) => s.team.teamKey === 't1')!;
+    expect(hit).toBeDefined();
+    expect(hit.confidence).toBe('confirmed');
+    expect(hit.items[0]!.reason).toBe('peak_drop');
+    expect(hit.estimatedGain).toBe(144);
+    expect(hit.estimatedRank).toBe(1);
   });
 });

@@ -153,10 +153,10 @@ describe('ChangeLedger tactical tracking (sandbag, probe, restore, peaks)', () =
     const s0 = makeSnap({ alphaScore: 88.5, alphaAt: '2026-12-08T01:00:00.000Z', alphaSubs: 20 });
     ledger.syncPeaks(s0, 1000);
 
-    // t1: Alpha intentionally submits Runtime Error (0 pts) to sandbag / probe -> signal = 'sandbag'
+    // t1: Alpha intentionally submits a lower Pass score (45.0) to sandbag -> signal = 'sandbag' & flagged in sandbagAlerts
     const s1 = makeSnap({
-      alphaScore: 0,
-      alphaStatus: 'Runtime Error',
+      alphaScore: 45.0,
+      alphaStatus: 'Pass',
       alphaAt: '2026-12-08T01:02:30.000Z',
       alphaSubs: 22,
     });
@@ -168,20 +168,21 @@ describe('ChangeLedger tactical tracking (sandbag, probe, restore, peaks)', () =
     expect(alphaHist1.problemChanges[0]!.subsDelta).toBe(2);
     expect(alphaHist1.peaks[0]!.peakScore).toBe(88.5);
 
-    // Sandbag radar MUST expose Alpha's 88.5 peak drop!
+    // Sandbag radar MUST expose Alpha's Pass peak drop (88.5 -> 45.0)!
     const changes1 = ledger.getRecentChanges(s1);
     expect(changes1.sandbagAlerts.some((a) => a.teamKey === 'alpha' && a.reason === 'peak_drop' && a.peakScore === 88.5)).toBe(true);
 
-    // t2: Alpha switches Runtime Error -> Time Limit Exceeded (+3 subs) -> signal = 'probe'
+    // t2: Alpha submits Runtime Error (0 pts) -> classified as 'probe' and NOT included in sandbagAlerts!
     const s2 = makeSnap({
       alphaScore: 0,
-      alphaStatus: 'Time Limit Exceeded',
+      alphaStatus: 'Runtime Error',
       alphaAt: '2026-12-08T01:05:00.000Z',
       alphaSubs: 25,
     });
     ledger.recordDiff(s1, s2, 3000);
     expect(ledger.getTeamHistory('alpha').problemChanges[0]!.signal).toBe('probe');
     expect(ledger.getTeamHistory('alpha').problemChanges[0]!.subsDelta).toBe(3);
+    expect(ledger.getRecentChanges(s2).sandbagAlerts.some((a) => a.teamKey === 'alpha')).toBe(false);
 
     // t3: Beta suffers passive tbest drop (submittedAt/status/cases unchanged, score drops 80 -> 78) -> must NOT record noisy submit
     const s3 = structuredClone(s2);

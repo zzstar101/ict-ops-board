@@ -352,8 +352,8 @@ export function ProblemBoardView({
               <span className="font-semibold">{team.team.name}</span>
               <span className="ml-1 text-[var(--signal)]">
                 {item.peakScore != null
-                  ? `峰${item.peakScore.toFixed(1)}→${item.currentScore > 0 ? item.currentScore.toFixed(1) : shortStatusLabel(item.currentStatus)}`
-                  : `曾过现${shortStatusLabel(item.currentStatus)}`}
+                  ? `峰${item.peakScore.toFixed(1)}→${item.currentScore.toFixed(1)}`
+                  : `仅 ${item.currentScore.toFixed(1)}`}
               </span>
               <span className="ml-1 text-[var(--ink-3)]">估总#{team.estimatedRank}</span>
             </button>

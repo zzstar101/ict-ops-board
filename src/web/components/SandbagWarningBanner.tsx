@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { fmtScore } from '../../shared/format.ts';
 import type { SandbagSuspectTeam } from '../../shared/insights.ts';
-import { shortStatusLabel } from './ProblemBoardView.tsx';
 import { cx, DifficultyBadge } from './ui.tsx';
 
 const COLLAPSE_KEY = 'ict-ops:sandbag-banner-collapsed:v1';
@@ -57,7 +56,7 @@ export function SandbagWarningBanner({
             </span>
           )}
           <span className="hidden text-[11px] text-[var(--ink-2)] md:inline">
-            按 150s 峰值回撤与「曾过题现 0 分 / 异常低分」反推亮牌实力，点击卡片查看行为轨迹
+            仅统计仍为 Pass（得分 &gt; 0）的实锤降分回撤与异常低分，已排除 CE/WA/RE/TLE 报错提交
           </span>
         </div>
 
@@ -92,8 +91,7 @@ export function SandbagWarningBanner({
         <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {shown.map((s) => {
             const hasPeak = s.items.some((i) => i.reason === 'peak_drop');
-            const hasZero = s.items.some((i) => i.reason === 'passed_now_zero');
-            const badgeText = hasPeak ? '实锤峰值回撤' : hasZero ? '曾过题现0分' : '异常低分';
+            const badgeText = hasPeak ? '实锤降分' : '异常低分';
             return (
               <div
                 key={s.team.teamKey}
@@ -144,10 +142,8 @@ export function SandbagWarningBanner({
                       <DifficultyBadge difficulty={it.difficulty} compact />
                       {it.reason === 'peak_drop' && it.peakScore != null ? (
                         <span className="text-[var(--signal)]">
-                          峰{it.peakScore.toFixed(1)}→{it.currentScore > 0 ? it.currentScore.toFixed(1) : shortStatusLabel(it.currentStatus)}
+                          峰{it.peakScore.toFixed(1)}→{it.currentScore.toFixed(1)}
                         </span>
-                      ) : it.reason === 'passed_now_zero' ? (
-                        <span className="text-[var(--gold)]">现 {shortStatusLabel(it.currentStatus)}</span>
                       ) : (
                         <span className="text-[var(--gold)]">仅 {it.currentScore.toFixed(1)}</span>
                       )}

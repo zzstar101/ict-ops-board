@@ -184,7 +184,7 @@ export function ActivityPanel({
                 藏后手 / 异常回撤雷达（{sandbagAlerts.length}）
               </span>
               <span className="ml-2 text-[11px] text-[var(--ink-3)]">
-                CANNJudge 榜单按最新提交覆盖：高分回撤或「曾过题但当前交 RE/TLE/WA/CE」往往代表藏分或正在做 Probe
+                仅展示仍为有效 Pass（非 CE/WA/RE/TLE 报错）却明显降分回撤的队伍
               </span>
             </div>
             {sandbagAlerts.length > 12 && (
