@@ -1,4 +1,4 @@
-import type { HitEvent, Snapshot, StatsSummary } from '../../shared/types.ts';
+import type { HistoryPayload, HitEvent, Snapshot, StatsSummary } from '../../shared/types.ts';
 import { API_BASE, IS_LOCAL, MODE, STATIC_SNAPSHOT_URL } from './config.ts';
 
 export type SnapshotSource = 'live' | 'push' | 'static';
@@ -52,6 +52,28 @@ export async function fetchSnapshot(force = false): Promise<SnapshotResult> {
 export function csvUrl(boardId: string) {
   const u = new URLSearchParams({ board: boardId });
   return `${API_BASE}/api/export.csv?${u}`;
+}
+
+/** 纯前端触发 UTF-8 CSV 下载（支持静态快照降级模式与导出当前筛选结果） */
+export function downloadCsv(csvText: string, filename: string) {
+  const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function fetchHistory(): Promise<HistoryPayload> {
+  if (MODE === 'pages' && !API_BASE) return { ok: true, points: [], events: [] };
+  try {
+    return await getJson<HistoryPayload>(`${API_BASE}/api/history`, { cache: 'no-store' }, 10_000);
+  } catch {
+    return { ok: true, points: [], events: [] };
+  }
 }
 
 export function streamUrl(): string | null {

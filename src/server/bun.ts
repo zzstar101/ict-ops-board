@@ -5,7 +5,14 @@ import { Database } from 'bun:sqlite';
 import { Hono } from 'hono';
 import { compress } from 'hono/compress';
 import index from '../web/index.html';
-import type { OnlineInfo, Snapshot } from '../shared/types.ts';
+import {
+  appendHistoryPoint,
+  computeSnapshotDigest,
+  extractHistoryPoint,
+  mergeHistoryEvents,
+} from '../shared/history.ts';
+import { diffSnapshots } from '../shared/insights.ts';
+import type { HistoryPayload, HistoryPoint, OnlineInfo, PersistedEvent, Snapshot, StreamHeartbeat } from '../shared/types.ts';
 import { createApi } from './app.ts';
 import { errMsg, getSnapshot } from './upstream.ts';
 import { VisitStats, type KV } from './visits.ts';
@@ -46,23 +53,50 @@ if (statsKey) {
   visits = new VisitStats(sqliteKV(dbPath));
 }
 
-// ---------------------------------------------------------------- WebSocket 推送中枢
+// ---------------------------------------------------------------- WebSocket 推送中枢 & 本地历史记录
 const TOPIC = 'ict-board';
 const clientCount = () => server.subscriberCount(TOPIC);
 let lastPush: number | null = null;
 let latest: Snapshot | null = null;
 let latestGz: Uint8Array | null = null;
+let latestDigest = '';
+let historyPoints: HistoryPoint[] = [];
+let historyEvents: PersistedEvent[] = [];
 let timer: ReturnType<typeof setTimeout> | null = null;
+
+function recordSnapshot(snap: Snapshot, now = Date.now()) {
+  const nextDigest = computeSnapshotDigest(snap);
+  historyPoints = appendHistoryPoint(historyPoints, extractHistoryPoint(snap, now));
+  const changed = !latestDigest || nextDigest !== latestDigest;
+  if (changed && latest) {
+    const diffs = diffSnapshots(latest, snap, now);
+    if (diffs.length) historyEvents = mergeHistoryEvents(historyEvents, diffs, { now });
+  }
+  latestDigest = nextDigest;
+  return changed;
+}
 
 async function tick() {
   timer = null;
   if (clientCount() <= 0) return;
   try {
+    const now = Date.now();
     const snap = await getSnapshot({ force: true });
-    latest = { ...snap, push: { intervalMs: PUSH_INTERVAL_MS, clients: clientCount() } };
-    latestGz = Bun.gzipSync(JSON.stringify(latest));
-    lastPush = Date.now();
-    server.publish(TOPIC, latestGz);
+    const changed = recordSnapshot(snap, now);
+    lastPush = now;
+    if (!changed && latestGz) {
+      const hb: StreamHeartbeat = {
+        type: 'heartbeat',
+        at: now,
+        generatedAt: snap.generatedAt,
+        clients: clientCount(),
+      };
+      server.publish(TOPIC, JSON.stringify(hb));
+    } else {
+      latest = { ...snap, push: { intervalMs: PUSH_INTERVAL_MS, clients: clientCount() } };
+      latestGz = Bun.gzipSync(JSON.stringify(latest));
+      server.publish(TOPIC, latestGz);
+    }
   } catch (err) {
     console.warn('[push] upstream failed:', errMsg(err));
   }
@@ -76,7 +110,30 @@ const api = createApi({
     if (!force && latest && Date.now() - Date.parse(latest.generatedAt) < PUSH_INTERVAL_MS + 5_000) {
       return { snap: latest, via: 'push' };
     }
-    return { snap: await getSnapshot({ force }), via: 'upstream' };
+    const snap = await getSnapshot({ force });
+    recordSnapshot(snap);
+    latest = snap;
+    return { snap, via: 'upstream' };
+  },
+  history: async (): Promise<HistoryPayload> => ({
+    ok: true,
+    points: historyPoints,
+    events: historyEvents,
+  }),
+  mcpSource: {
+    getSnapshot: async () => {
+      if (latest && Date.now() - Date.parse(latest.generatedAt) < PUSH_INTERVAL_MS + 5_000) return latest;
+      const snap = await getSnapshot();
+      recordSnapshot(snap);
+      latest = snap;
+      return snap;
+    },
+    getHistory: async (): Promise<HistoryPayload> => ({
+      ok: true,
+      points: historyPoints,
+      events: historyEvents,
+    }),
+    now: () => Date.now(),
   },
   stats: visits
     ? (c) => ({

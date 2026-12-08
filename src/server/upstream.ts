@@ -312,11 +312,14 @@ function normalizeProblemRow(item: any, visibleTestcases: VisibleTestcase[]): Pr
   }
   const testcases: TestcaseMetric[] = visibleTestcases.map((vc) => {
     const hit = byId.get(vc.id);
-    const rawTime = num(hit?.time);
-    const time = rawTime != null ? Math.round(rawTime * 1000) / 1000 : null;
-    const ratio = rawTime != null && vc.tbest != null && vc.tbest > 0 ? Math.round((rawTime / vc.tbest) * 1000) / 1000 : null;
     const st = str(hit?.testcase_status) || 'Unknown';
-    return st === 'Pass' ? { time, ratio } : { status: st, time, ratio };
+    const rawTime = num(hit?.time);
+    const validTime = rawTime != null && rawTime > 0 ? Math.round(rawTime * 1000) / 1000 : null;
+    if (st === 'Pass') {
+      const ratio = validTime != null && vc.tbest != null && vc.tbest > 0 ? Math.round((validTime / vc.tbest) * 1000) / 1000 : null;
+      return { time: validTime, ratio };
+    }
+    return { status: st, time: validTime, ratio: null };
   });
   const status = str(item?.status || item?.submission?.status) || 'Pass';
   const row: ProblemRow = {
@@ -457,6 +460,7 @@ export function enrichTotalWithProblems(totalRows: TotalRow[], problemBoards: Pr
         score: r.score,
       };
       if (isLeader) cell.isLeader = true;
+      if (r.status && r.status !== 'Pass') cell.status = r.status;
       if (r.submittedAt) cell.updatedAt = r.submittedAt;
       acc.problems[pb.meta.slug] = cell;
       acc.weightedScore += r.score * diff;

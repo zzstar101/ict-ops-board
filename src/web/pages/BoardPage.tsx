@@ -11,14 +11,23 @@ import { StarBar } from '../components/StarBar.tsx';
 import { TeamDialog } from '../components/TeamDialog.tsx';
 import { TotalBoardTable } from '../components/TotalBoardTable.tsx';
 import { EmptyState } from '../components/ui.tsx';
+import { unreadAlertStore } from '../lib/alerts.ts';
 import { hit } from '../lib/api.ts';
 import { useLive } from '../lib/live.tsx';
-import { boardRoute, type BoardSearch, type Tab } from '../router.tsx';
+import {
+  boardRoute,
+  type ActivityWindowParam,
+  type BoardSearch,
+  type Tab,
+  type TeamPanel,
+  type TotalFilterParam,
+} from '../router.tsx';
 
 export function BoardPage() {
   const search = boardRoute.useSearch();
   const navigate = useNavigate({ from: '/' });
   const { data, error } = useLive();
+  const unread = unreadAlertStore.use();
   const snap = data?.snap;
 
   const setSearch = useCallback(
@@ -30,6 +39,10 @@ export function BoardPage() {
 
   const tab: Tab = search.tab ?? 'total';
   const activeProblemSlug = search.op || snap?.problems[0]?.meta.slug || '';
+  const totalFilter: TotalFilterParam = search.filter ?? 'all';
+  const totalMode = search.view === 'matrix' ? 'matrix' : 'spark';
+  const teamPanel: TeamPanel = search.panel ?? 'diag';
+  const activityWin: ActivityWindowParam = search.win ?? '24h';
 
   useEffect(() => {
     hit({ k: 'pv', r: typeof document !== 'undefined' ? document.referrer : '' });
@@ -39,10 +52,56 @@ export function BoardPage() {
     hit({ k: 'board', t: tab === 'problem' ? activeProblemSlug || 'problem' : tab });
   }, [tab, activeProblemSlug]);
 
+  // 全局快捷键：按 `/` 或 `⌘K` / `Ctrl+K` 聚焦当前搜索框
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      const isCmdK = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k';
+      const isSlash = e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey;
+      if (!isCmdK && !isSlash) return;
+
+      const active = document.activeElement;
+      if (
+        isSlash &&
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          (active as HTMLElement).isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('dialog[open]')) return;
+
+      const input = document.querySelector<HTMLInputElement>('input[data-board-search="true"]');
+      if (input) {
+        e.preventDefault();
+        input.focus();
+        input.select();
+      } else if (tab !== 'total' && tab !== 'problem') {
+        e.preventDefault();
+        setSearch({ tab: undefined }, false);
+        setTimeout(() => {
+          document.querySelector<HTMLInputElement>('input[data-board-search="true"]')?.focus();
+        }, 50);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [tab, setSearch]);
+
   const openTeam = useCallback(
     (key: string) => {
       hit({ k: 'team', t: key.slice(0, 24) });
-      setSearch({ team: key }, false);
+      setSearch({ team: key, panel: undefined }, false);
+    },
+    [setSearch],
+  );
+
+  const openCompare = useCallback(
+    (keyA: string, keyB: string) => {
+      hit({ k: 'team', t: keyA.slice(0, 24) });
+      setSearch({ team: keyA, vs: keyB, panel: 'pk' }, false);
     },
     [setSearch],
   );
@@ -54,24 +113,25 @@ export function BoardPage() {
     [setSearch],
   );
 
-  const pageTitle = snap
+  const baseTitle = snap
     ? tab === 'problem'
       ? `${snap.problems.find((p) => p.meta.slug === activeProblemSlug)?.meta.title || '单题榜'} - ICT 算子赛实时看板`
       : `${snap.contest.title} - ICT 算子赛实时看板`
     : 'ICT 算子赛实时看板';
+  const pageTitle = unread > 0 ? `(${unread}) ${baseTitle}` : baseTitle;
 
   const navTabs: { id: Tab; label: string }[] = [
     { id: 'total', label: '总榜总览' },
     { id: 'problem', label: `单题算子榜 (${snap?.problems.length ?? 10})` },
     { id: 'analysis', label: '榜首与提分分析' },
-    { id: 'dist', label: '分数分布' },
+    { id: 'dist', label: '分数分布与走势' },
     { id: 'activity', label: '近期动态' },
   ];
 
   return (
     <div className="flex min-h-dvh flex-col">
       <title>{pageTitle}</title>
-      <Header />
+      <Header onOpenActivity={() => setSearch({ tab: 'activity' }, false)} />
 
       {!snap ? (
         <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-8 sm:px-6">
@@ -120,13 +180,17 @@ export function BoardPage() {
               </div>
             )}
 
-            <StarBar snap={snap} onOpenTeam={openTeam} />
+            <StarBar snap={snap} onOpenTeam={openTeam} onCompareTeams={openCompare} />
 
             {tab === 'total' && (
               <TotalBoardTable
                 snap={snap}
                 query={search.q || ''}
+                filter={totalFilter}
+                mode={totalMode}
                 onQuery={(q) => setSearch({ q: q || undefined })}
+                onFilter={(f) => setSearch({ filter: f === 'all' ? undefined : f })}
+                onMode={(m) => setSearch({ view: m === 'matrix' ? 'matrix' : undefined })}
                 onOpenTeam={openTeam}
                 onPickProblem={pickProblem}
               />
@@ -150,7 +214,17 @@ export function BoardPage() {
             {tab === 'dist' && <DistributionPanel snap={snap} onOpenTeam={openTeam} />}
 
             {tab === 'activity' && (
-              <ActivityPanel snap={snap} onOpenTeam={openTeam} onPickProblem={pickProblem} />
+              <ActivityPanel
+                snap={snap}
+                win={activityWin}
+                slug={search.aop || ''}
+                onlyStarred={search.starred === '1'}
+                onWin={(w) => setSearch({ win: w === '24h' ? undefined : w })}
+                onSlug={(s) => setSearch({ aop: s || undefined })}
+                onOnlyStarred={(v) => setSearch({ starred: v ? '1' : undefined })}
+                onOpenTeam={openTeam}
+                onPickProblem={pickProblem}
+              />
             )}
           </main>
 
@@ -158,7 +232,12 @@ export function BoardPage() {
             <TeamDialog
               snap={snap}
               teamKey={search.team}
-              onClose={() => setSearch({ team: undefined })}
+              vsKey={search.vs}
+              panel={teamPanel}
+              onPanelChange={(p) => setSearch({ panel: p === 'diag' ? undefined : p })}
+              onVsChange={(vs) => setSearch({ vs })}
+              onOpenTeam={(k) => setSearch({ team: k })}
+              onClose={() => setSearch({ team: undefined, vs: undefined, panel: undefined })}
               onPickProblem={pickProblem}
             />
           )}
@@ -183,7 +262,7 @@ function LoadingSkeleton() {
         <div key={i} className="h-10 rounded bg-[var(--surface-muted)]" />
       ))}
       <p className="pt-2 text-center text-xs text-[var(--ink-3)]">
-        正在从 CANNJudge 拉取总榜与全部 10 道算子单题榜（首次约需数秒）…
+        正在从 CANNJudge 拉取总榜与全部算子单题榜（首次约需数秒）…
       </p>
     </div>
   );

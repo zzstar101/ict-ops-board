@@ -1,6 +1,6 @@
-// 纯函数分析模块：搜索、分数线、直方图、动态 tbest 效率分析、榜首争夺、提分 ROI 诊断、实时变化检测与近期动态。
+// 纯函数分析模块：搜索、分数线、直方图、动态 tbest 效率分析、榜首争夺、提分 ROI 诊断、队伍 PK、提分沙盘、实时变化检测与近期动态。
 import { toMs } from './format.ts';
-import type { ProblemBoard, ProblemRow, Snapshot, TotalRow } from './types.ts';
+import type { ProblemBoard, ProblemRow, Snapshot, TestcaseMetric, TotalRow, VisibleTestcase } from './types.ts';
 
 export const TIER_RANKS = [1, 3, 10, 20, 50, 100, 200, 500] as const;
 
@@ -23,10 +23,16 @@ export function searchProblemRows(rows: ProblemRow[], query: string | undefined)
   });
 }
 
+/** 判断单个公开用例是否为有效通过结果 */
+export function isPassTestcase(t: TestcaseMetric | null | undefined): boolean {
+  if (!t) return false;
+  if (t.status && t.status !== 'Pass') return false;
+  return t.time != null && Number.isFinite(t.time) && t.time > 0;
+}
+
 /**
  * 基于公开 5 个用例的动态 tbest 均效率：avg(100 × tbest / time) = avg(100 / ratio)。
- * 因为每个用例满分为 100（达到当前全场最优 tbest），对比公开均效率与 50 用例综合得分
- * 可以直接看出该队在 45 个隐藏用例上的泛化表现（hiddenDelta = score - visibleEffPct）。
+ * 仅统计 Pass 且耗时有效的用例，避免 Compile Error / Wrong Answer / Skipped 的 0 耗时污染统计。
  */
 export function visibleEfficiencyOf(row: ProblemRow): {
   /** 公开用例折算效率（0..100%） */
@@ -36,7 +42,13 @@ export function visibleEfficiencyOf(row: ProblemRow): {
   /** 公开用例平均耗时倍率（time / tbest） */
   avgRatio: number | null;
 } {
-  const ratios = row.testcases.map((t) => t.ratio).filter((x): x is number => x != null && Number.isFinite(x) && x > 0);
+  if ((row.status && row.status !== 'Pass') || row.score <= 0) {
+    return { visibleEffPct: null, hiddenDelta: null, avgRatio: null };
+  }
+  const ratios = row.testcases
+    .filter((t) => isPassTestcase(t))
+    .map((t) => t.ratio)
+    .filter((x): x is number => x != null && Number.isFinite(x) && x > 0);
   if (!ratios.length) return { visibleEffPct: null, hiddenDelta: null, avgRatio: null };
   const eff = ratios.reduce((s, r) => s + Math.min(100, 100 / r), 0) / ratios.length;
   const avgRatio = ratios.reduce((s, r) => s + r, 0) / ratios.length;
@@ -183,6 +195,11 @@ export interface ProblemDiagnosis {
   hiddenDelta: number | null;
   submittedAt: string | null;
   submitter: string | null;
+  /** 非 Pass 状态（如 Compile Error / Wrong Answer） */
+  status: string | null;
+  /** 公开用例耗时明细（与 visibleTestcases 下标对齐） */
+  testcases: TestcaseMetric[];
+  visibleTestcases: VisibleTestcase[];
   sourceUrl: string;
 }
 
@@ -202,7 +219,7 @@ export function diagnoseTeam(snap: Snapshot, teamKey: string): {
     const diff = pb.meta.difficulty;
     const crownBonus = diff * 10;
     const score = row?.score ?? null;
-    const isLeader = row != null && row.rank === 1;
+    const isLeader = row != null && row.rank === 1 && row.score > 0;
     const gapToFirst = leader ? Math.max(0, Math.round((leader.score - (score ?? 0)) * 100) / 100) : null;
     const maxTotalGain =
       leader == null
@@ -230,6 +247,9 @@ export function diagnoseTeam(snap: Snapshot, teamKey: string): {
       hiddenDelta: eff.hiddenDelta,
       submittedAt: row?.submittedAt ?? null,
       submitter: row?.submitter ?? null,
+      status: row?.status && row.status !== 'Pass' ? row.status : null,
+      testcases: row?.testcases ?? [],
+      visibleTestcases: pb.meta.visibleTestcases,
       sourceUrl: pb.meta.sourceUrl,
     };
   });
@@ -239,10 +259,19 @@ export function diagnoseTeam(snap: Snapshot, teamKey: string): {
   return { total, items, nextTier, syncDelta };
 }
 
-/** 冲刺 10 题全通的队伍（已过 8 或 9 题） */
+/** 冲刺全通的队伍（已过 N-2 或 N-1 题；同时区分未提交与已尝试 0 分未过） */
+export interface MissingProblemInfo {
+  slug: string;
+  title: string;
+  difficulty: number;
+  /** true 表示已有提交记录但当前为 0 分未过（WA/CE 等） */
+  attempted: boolean;
+  status: string | null;
+}
+
 export interface NearSweepTeam {
   team: TotalRow;
-  missingSlugs: { slug: string; title: string; difficulty: number }[];
+  missingSlugs: MissingProblemInfo[];
 }
 
 export function nearSweepTeams(snap: Snapshot, minPass = 8): NearSweepTeam[] {
@@ -253,8 +282,20 @@ export function nearSweepTeams(snap: Snapshot, minPass = 8): NearSweepTeam[] {
     .map((team) => ({
       team,
       missingSlugs: snap.problems
-        .filter((pb) => !team.problems[pb.meta.slug])
-        .map((pb) => ({ slug: pb.meta.slug, title: pb.meta.title, difficulty: pb.meta.difficulty })),
+        .filter((pb) => {
+          const cell = team.problems[pb.meta.slug];
+          return !cell || cell.score <= 0;
+        })
+        .map((pb) => {
+          const cell = team.problems[pb.meta.slug];
+          return {
+            slug: pb.meta.slug,
+            title: pb.meta.title,
+            difficulty: pb.meta.difficulty,
+            attempted: Boolean(cell),
+            status: cell?.status ?? null,
+          };
+        }),
     }))
     .sort((a, b) => b.team.passCount - a.team.passCount || b.team.score - a.team.score);
 }
@@ -469,12 +510,19 @@ export interface RecentActivityItem {
   submittedAt: string;
 }
 
-export function recentActivity(snap: Snapshot, windowMs: number, slugFilter = '', now = Date.now()): RecentActivityItem[] {
+export function recentActivity(
+  snap: Snapshot,
+  windowMs: number,
+  slugFilter = '',
+  now = Date.now(),
+  includeZero = false,
+): RecentActivityItem[] {
   const cutoff = now - windowMs;
   const items: RecentActivityItem[] = [];
   for (const pb of snap.problems) {
     if (slugFilter && pb.meta.slug !== slugFilter) continue;
     for (const r of pb.rows) {
+      if (!includeZero && r.score <= 0) continue;
       const ms = toMs(r.submittedAt);
       if (ms == null || ms < cutoff) continue;
       items.push({
@@ -487,7 +535,7 @@ export function recentActivity(snap: Snapshot, windowMs: number, slugFilter = ''
         submitter: r.submitter,
         rank: r.rank,
         score: r.score,
-        isLeader: r.rank === 1,
+        isLeader: r.rank === 1 && r.score > 0,
         atMs: ms,
         submittedAt: r.submittedAt!,
       });
@@ -495,4 +543,341 @@ export function recentActivity(snap: Snapshot, windowMs: number, slugFilter = ''
   }
   items.sort((a, b) => b.atMs - a.atMs || a.rank - b.rank);
   return items;
+}
+
+/** 单题 5 个公开用例当前最优耗时持有者溯源（仅统计有效 Pass 提交） */
+export interface CaseLeaderHolder {
+  teamKey: string;
+  name: string;
+  rank: number;
+  time: number;
+  ratio: number | null;
+}
+
+export interface VisibleCaseLeader {
+  index: number;
+  id: string;
+  caseId: number | null;
+  tbest: number | null;
+  fastestTime: number | null;
+  holders: CaseLeaderHolder[];
+}
+
+export function visibleCaseLeaders(pb: ProblemBoard): VisibleCaseLeader[] {
+  const passRows = pb.rows.filter((r) => (!r.status || r.status === 'Pass') && r.score > 0);
+  return pb.meta.visibleTestcases.map((tc, idx) => {
+    let bestTime = Number.POSITIVE_INFINITY;
+    const candidates: CaseLeaderHolder[] = [];
+    for (const r of passRows) {
+      const m = r.testcases[idx];
+      if (!isPassTestcase(m) || m!.time == null) continue;
+      const time = m!.time;
+      if (time < bestTime) bestTime = time;
+      candidates.push({ teamKey: r.teamKey, name: r.name, rank: r.rank, time, ratio: m!.ratio });
+    }
+    if (!Number.isFinite(bestTime)) {
+      return { index: tc.index, id: tc.id, caseId: tc.caseId, tbest: tc.tbest, fastestTime: null, holders: [] };
+    }
+    const tol = Math.max(0.005, bestTime * 0.003);
+    const holders = candidates
+      .filter((c) => c.time <= bestTime + tol)
+      .sort((a, b) => a.time - b.time || a.rank - b.rank)
+      .slice(0, 3);
+    return {
+      index: tc.index,
+      id: tc.id,
+      caseId: tc.caseId,
+      tbest: tc.tbest,
+      fastestTime: bestTime,
+      holders,
+    };
+  });
+}
+
+/** 算子区分度、分位与踩坑指数分析 */
+export interface ProblemSpreadStat {
+  slug: string;
+  title: string;
+  difficulty: number;
+  validCount: number;
+  leaderScore: number | null;
+  top10Score: number | null;
+  p25Score: number | null;
+  medianScore: number | null;
+  p75Score: number | null;
+  top100Score: number | null;
+  spreadTop10: number | null;
+  spreadMedian: number | null;
+  passRate: number;
+  /** 总提交数 / 通过队数：反映算子平均调优与踩坑代价 */
+  subsPerPass: number | null;
+  wrongCount: number;
+  failCount: number;
+  submissionCount: number;
+}
+
+export function problemSpreadStats(problems: ProblemBoard[]): ProblemSpreadStat[] {
+  return problems.map((pb) => {
+    const valid = pb.rows.map((r) => r.score).filter((s) => Number.isFinite(s) && s > 0);
+    const atPct = (p: number) => (valid.length ? valid[Math.min(valid.length - 1, Math.floor(valid.length * p))]! : null);
+    const leaderScore = valid[0] ?? null;
+    const top10Score = valid[9] ?? null;
+    const p25Score = atPct(0.25);
+    const medianScore = atPct(0.5);
+    const p75Score = atPct(0.75);
+    const top100Score = valid[99] ?? null;
+    const passCount = pb.meta.passCount || valid.length;
+    return {
+      slug: pb.meta.slug,
+      title: pb.meta.title,
+      difficulty: pb.meta.difficulty,
+      validCount: valid.length,
+      leaderScore,
+      top10Score,
+      p25Score,
+      medianScore,
+      p75Score,
+      top100Score,
+      spreadTop10: leaderScore != null && top10Score != null ? Math.round((leaderScore - top10Score) * 100) / 100 : null,
+      spreadMedian: leaderScore != null && medianScore != null ? Math.round((leaderScore - medianScore) * 100) / 100 : null,
+      passRate: pb.meta.attemptCount > 0 ? pb.meta.passCount / pb.meta.attemptCount : 0,
+      subsPerPass: passCount > 0 ? Math.round((pb.meta.submissionCount / passCount) * 10) / 10 : null,
+      wrongCount: pb.meta.wrongCount,
+      failCount: pb.meta.failCount,
+      submissionCount: pb.meta.submissionCount,
+    };
+  });
+}
+
+/** 两支队伍全题横向 PK（分差、加权分差、榜首奖励差与 5 公开用例对比） */
+export interface TeamCompareProblem {
+  slug: string;
+  title: string;
+  difficulty: number;
+  crownBonus: number;
+  scoreA: number | null;
+  scoreB: number | null;
+  rankA: number | null;
+  rankB: number | null;
+  isLeaderA: boolean;
+  isLeaderB: boolean;
+  scoreDiff: number;
+  weightedDiff: number;
+  bonusDiff: number;
+  netDiff: number;
+  submitterA: string | null;
+  submitterB: string | null;
+  testcasesA: TestcaseMetric[];
+  testcasesB: TestcaseMetric[];
+  visibleTestcases: VisibleTestcase[];
+}
+
+export interface TeamComparison {
+  teamA: TotalRow;
+  teamB: TotalRow;
+  totalDiff: number;
+  weightedDiff: number;
+  bonusDiff: number;
+  winsA: number;
+  winsB: number;
+  ties: number;
+  items: TeamCompareProblem[];
+}
+
+export function compareTeams(snap: Snapshot, keyA: string, keyB: string): TeamComparison | null {
+  const findTotal = (k: string) =>
+    snap.total.rows.find((r) => r.teamKey === k || r.teamId === k || r.teamObjectId === k) ?? null;
+  const teamA = findTotal(keyA);
+  const teamB = findTotal(keyB);
+  if (!teamA || !teamB) return null;
+
+  let winsA = 0;
+  let winsB = 0;
+  let ties = 0;
+
+  const items: TeamCompareProblem[] = snap.problems.map((pb) => {
+    const rowA = pb.rows.find((r) => r.teamKey === teamA.teamKey) ?? null;
+    const rowB = pb.rows.find((r) => r.teamKey === teamB.teamKey) ?? null;
+    const diff = pb.meta.difficulty;
+    const crownBonus = diff * 10;
+    const scoreA = rowA?.score ?? null;
+    const scoreB = rowB?.score ?? null;
+    const numA = scoreA ?? 0;
+    const numB = scoreB ?? 0;
+    const isLeaderA = Boolean(rowA && rowA.rank === 1 && rowA.score > 0);
+    const isLeaderB = Boolean(rowB && rowB.rank === 1 && rowB.score > 0);
+    const scoreDiff = Math.round((numA - numB) * 100) / 100;
+    const weightedDiff = Math.round(scoreDiff * diff * 100) / 100;
+    const bonusDiff = (isLeaderA ? crownBonus : 0) - (isLeaderB ? crownBonus : 0);
+    const netDiff = Math.round((weightedDiff + bonusDiff) * 100) / 100;
+    if (scoreDiff > 0.005) winsA += 1;
+    else if (scoreDiff < -0.005) winsB += 1;
+    else ties += 1;
+
+    return {
+      slug: pb.meta.slug,
+      title: pb.meta.title,
+      difficulty: diff,
+      crownBonus,
+      scoreA,
+      scoreB,
+      rankA: rowA?.rank ?? null,
+      rankB: rowB?.rank ?? null,
+      isLeaderA,
+      isLeaderB,
+      scoreDiff,
+      weightedDiff,
+      bonusDiff,
+      netDiff,
+      submitterA: rowA?.submitter ?? null,
+      submitterB: rowB?.submitter ?? null,
+      testcasesA: rowA?.testcases ?? [],
+      testcasesB: rowB?.testcases ?? [],
+      visibleTestcases: pb.meta.visibleTestcases,
+    };
+  });
+
+  return {
+    teamA,
+    teamB,
+    totalDiff: Math.round((teamA.score - teamB.score) * 100) / 100,
+    weightedDiff: Math.round((teamA.weightedScore - teamB.weightedScore) * 100) / 100,
+    bonusDiff: teamA.leaderBonus - teamB.leaderBonus,
+    winsA,
+    winsB,
+    ties,
+    items,
+  };
+}
+
+/** What-if 提分沙盘：模拟调高/调低若干算子得分后的加权总分、榜首奖励抢夺与预计总榜名次 */
+export interface StolenCrownInfo {
+  slug: string;
+  title: string;
+  bonus: number;
+  fromTeamKey: string;
+  fromTeamName: string;
+}
+
+export interface WhatIfProblemResult {
+  slug: string;
+  title: string;
+  difficulty: number;
+  oldScore: number;
+  newScore: number;
+  weightedDelta: number;
+  bonusDelta: number;
+  totalDelta: number;
+  gainsCrown: boolean;
+  losesCrown: boolean;
+}
+
+export interface WhatIfSimulation {
+  team: TotalRow;
+  oldScore: number;
+  newScore: number;
+  totalDelta: number;
+  weightedDelta: number;
+  bonusDelta: number;
+  oldRank: number;
+  newRank: number;
+  rankGain: number;
+  stolenCrowns: StolenCrownInfo[];
+  perProblem: WhatIfProblemResult[];
+}
+
+export function simulateTeamWhatIf(
+  snap: Snapshot,
+  teamKey: string,
+  overrides: Record<string, number>,
+): WhatIfSimulation | null {
+  const team = snap.total.rows.find((r) => r.teamKey === teamKey || r.teamId === teamKey || r.teamObjectId === teamKey);
+  if (!team) return null;
+
+  let weightedDelta = 0;
+  let bonusDelta = 0;
+  const rivalPenalty = new Map<string, number>();
+  const stolenCrowns: StolenCrownInfo[] = [];
+  const perProblem: WhatIfProblemResult[] = [];
+
+  for (const pb of snap.problems) {
+    const slug = pb.meta.slug;
+    const diff = pb.meta.difficulty;
+    const crownBonus = diff * 10;
+    const currentRow = pb.rows.find((r) => r.teamKey === team.teamKey) ?? null;
+    const oldScore = currentRow?.score ?? 0;
+    const hasOverride = Object.prototype.hasOwnProperty.call(overrides, slug) && Number.isFinite(overrides[slug]);
+    const newScore = hasOverride ? Math.max(0, Math.min(100, Math.round(overrides[slug]! * 100) / 100)) : oldScore;
+
+    const leader = pb.rows[0] && pb.rows[0].score > 0 ? pb.rows[0] : null;
+    const runnerUp = pb.rows[1] && pb.rows[1].score > 0 ? pb.rows[1] : null;
+    const wasLeader = Boolean(currentRow && currentRow.rank === 1 && currentRow.score > 0);
+
+    const wDelta = Math.round((newScore - oldScore) * diff * 100) / 100;
+    let bDelta = 0;
+    let gainsCrown = false;
+    let losesCrown = false;
+
+    if (!wasLeader && newScore > 0) {
+      if (!leader || newScore > leader.score + 1e-6) {
+        gainsCrown = true;
+        bDelta = crownBonus;
+        if (leader && leader.teamKey !== team.teamKey) {
+          rivalPenalty.set(leader.teamKey, (rivalPenalty.get(leader.teamKey) ?? 0) - crownBonus);
+          stolenCrowns.push({
+            slug,
+            title: pb.meta.title,
+            bonus: crownBonus,
+            fromTeamKey: leader.teamKey,
+            fromTeamName: leader.name,
+          });
+        }
+      }
+    } else if (wasLeader && runnerUp && newScore < runnerUp.score - 1e-6) {
+      losesCrown = true;
+      bDelta = -crownBonus;
+      rivalPenalty.set(runnerUp.teamKey, (rivalPenalty.get(runnerUp.teamKey) ?? 0) + crownBonus);
+    }
+
+    weightedDelta += wDelta;
+    bonusDelta += bDelta;
+    perProblem.push({
+      slug,
+      title: pb.meta.title,
+      difficulty: diff,
+      oldScore,
+      newScore,
+      weightedDelta: wDelta,
+      bonusDelta: bDelta,
+      totalDelta: Math.round((wDelta + bDelta) * 100) / 100,
+      gainsCrown,
+      losesCrown,
+    });
+  }
+
+  weightedDelta = Math.round(weightedDelta * 100) / 100;
+  const totalDelta = Math.round((weightedDelta + bonusDelta) * 100) / 100;
+  const newScore = Math.max(0, Math.round((team.score + totalDelta) * 100) / 100);
+
+  let ahead = 0;
+  for (const r of snap.total.rows) {
+    if (r.teamKey === team.teamKey) continue;
+    const adj = r.score + (rivalPenalty.get(r.teamKey) ?? 0);
+    if (adj > newScore + 1e-6) ahead += 1;
+  }
+  const newRank = ahead + 1;
+
+  return {
+    team,
+    oldScore: team.score,
+    newScore,
+    totalDelta,
+    weightedDelta,
+    bonusDelta,
+    oldRank: team.rank,
+    newRank,
+    rankGain: team.rank - newRank,
+    stolenCrowns,
+    perProblem,
+  };
 }

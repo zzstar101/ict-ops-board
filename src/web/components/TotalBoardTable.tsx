@@ -1,34 +1,67 @@
 import { useMemo, useState } from 'react';
-import { fmtInt, fmtScore, timeAgo } from '../../shared/format.ts';
+import { csvFilename, totalRowsToCsv } from '../../shared/csv.ts';
+import { fmtInt, fmtScore, timeAgo, toMs } from '../../shared/format.ts';
 import { searchTotalRows } from '../../shared/insights.ts';
 import type { ProblemBoard, Snapshot, TotalRow } from '../../shared/types.ts';
-import { csvUrl, hit } from '../lib/api.ts';
+import { downloadCsv, hit } from '../lib/api.ts';
 import { CHANGE_TTL_MS, changesStore } from '../lib/live.tsx';
 import { useStars } from '../lib/stars.ts';
+import type { TotalFilterParam } from '../router.tsx';
 import { SearchBox } from './SearchBox.tsx';
 import { CrownPill, cx, EmptyState, RankMark, StarButton } from './ui.tsx';
 
-type TotalFilter = 'all' | 'full' | 'leaders' | 'starred';
-type ViewMode = 'spark' | 'matrix';
+export type TotalSortKey = 'score' | 'weighted' | 'pass' | 'subs' | 'recent' | `op:${string}`;
+export type ViewMode = 'spark' | 'matrix';
 
 export function TotalBoardTable({
   snap,
   query,
+  filter,
+  mode,
   onQuery,
+  onFilter,
+  onMode,
   onOpenTeam,
   onPickProblem,
 }: {
   snap: Snapshot;
   query: string;
+  filter: TotalFilterParam;
+  mode: ViewMode;
   onQuery: (q: string) => void;
+  onFilter: (f: TotalFilterParam) => void;
+  onMode: (m: ViewMode) => void;
   onOpenTeam: (teamKey: string) => void;
   onPickProblem: (slug: string) => void;
 }) {
-  const [filter, setFilter] = useState<TotalFilter>('all');
-  const [mode, setMode] = useState<ViewMode>('spark');
+  const [sortKey, setSortKey] = useState<TotalSortKey>('score');
+  const [sortAsc, setSortAsc] = useState(false);
   const [limit, setLimit] = useState(120);
   const { set: starSet, toggle } = useStars();
   const changes = changesStore.use();
+  const probCount = snap.problems.length;
+
+  const toggleSort = (key: TotalSortKey) => {
+    if (sortKey === key) {
+      if (key === 'score') {
+        setSortAsc((a) => !a);
+      } else if (!sortAsc) {
+        setSortAsc(true);
+      } else {
+        // 第三次点击回到默认总分排序
+        setSortKey('score');
+        setSortAsc(false);
+      }
+    } else {
+      setSortKey(key);
+      // 提交数默认先看降序还是升序？默认降序（最多提交 / 最高分 / 最新提交）
+      setSortAsc(false);
+    }
+    setLimit(120);
+  };
+
+  const sortArrow = (key: TotalSortKey) =>
+    sortKey === key ? <span className="ml-0.5 text-[var(--signal)]">{sortAsc ? '↑' : '↓'}</span> : null;
 
   const recentDiffs = useMemo(() => {
     const now = Date.now();
@@ -46,14 +79,49 @@ export function TotalBoardTable({
 
   const filtered = useMemo(() => {
     let rows = searchTotalRows(snap.total.rows, query);
-    if (filter === 'full') rows = rows.filter((r) => r.passCount >= snap.problems.length);
+    if (filter === 'full') rows = rows.filter((r) => probCount > 0 && r.passCount >= probCount);
     else if (filter === 'leaders') rows = rows.filter((r) => r.leaderCount > 0);
     else if (filter === 'starred') rows = rows.filter((r) => starSet.has(r.teamKey));
-    return rows;
-  }, [snap.total.rows, snap.problems.length, query, filter, starSet]);
+
+    if (sortKey === 'score' && !sortAsc) return rows;
+
+    const dir = sortAsc ? 1 : -1;
+    const sorted = [...rows];
+    sorted.sort((a, b) => {
+      if (sortKey === 'score') return (a.score - b.score) * dir || a.rank - b.rank;
+      if (sortKey === 'weighted') return (a.weightedScore - b.weightedScore) * dir || a.rank - b.rank;
+      if (sortKey === 'pass') return (a.passCount - b.passCount) * dir || b.score - a.score;
+      if (sortKey === 'subs') return (a.submissionCount - b.submissionCount) * dir || a.rank - b.rank;
+      if (sortKey === 'recent') {
+        const ta = toMs(a.latestSubmitAt) ?? 0;
+        const tb = toMs(b.latestSubmitAt) ?? 0;
+        return (ta - tb) * dir || a.rank - b.rank;
+      }
+      if (sortKey.startsWith('op:')) {
+        const slug = sortKey.slice(3);
+        const sa = a.problems[slug]?.score ?? -1;
+        const sb = b.problems[slug]?.score ?? -1;
+        if (sa === -1 && sb === -1) return a.rank - b.rank;
+        if (sa === -1) return 1;
+        if (sb === -1) return -1;
+        return (sa - sb) * dir || a.rank - b.rank;
+      }
+      return a.rank - b.rank;
+    });
+    return sorted;
+  }, [snap.total.rows, probCount, query, filter, starSet, sortKey, sortAsc]);
 
   const shown = filtered.slice(0, limit);
   const topScore = snap.total.rows[0]?.score ?? 0;
+  const isFiltered = Boolean(query || filter !== 'all');
+  const isDefaultOrder = sortKey === 'score' && !sortAsc && !isFiltered;
+
+  const exportCsv = () => {
+    hit({ k: 'csv', t: 'total' });
+    const rowsToExport = isFiltered ? filtered : snap.total.rows;
+    const csv = totalRowsToCsv(rowsToExport, snap.problems);
+    downloadCsv(csv, csvFilename('total', isFiltered ? 'filtered' : ''));
+  };
 
   return (
     <div className="space-y-3">
@@ -74,7 +142,7 @@ export function TotalBoardTable({
             {(
               [
                 ['all', '全部'],
-                ['full', '10题全通'],
+                ['full', `${probCount}题全通`],
                 ['leaders', '手握榜首'],
                 ['starred', `已关注${starSet.size ? ` (${starSet.size})` : ''}`],
               ] as const
@@ -84,7 +152,7 @@ export function TotalBoardTable({
                 type="button"
                 aria-pressed={filter === k}
                 onClick={() => {
-                  setFilter(k);
+                  onFilter(k);
                   setLimit(120);
                 }}
                 className="editorial-btn px-2.5 py-1 text-xs"
@@ -99,7 +167,7 @@ export function TotalBoardTable({
           <div className="inline-flex rounded-lg border border-[var(--rule)] bg-[var(--surface-muted)] p-0.5 text-xs">
             <button
               type="button"
-              onClick={() => setMode('spark')}
+              onClick={() => onMode('spark')}
               className={cx(
                 'cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors',
                 mode === 'spark' ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs' : 'text-[var(--ink-2)] hover:text-[var(--ink)]',
@@ -109,35 +177,55 @@ export function TotalBoardTable({
             </button>
             <button
               type="button"
-              onClick={() => setMode('matrix')}
+              onClick={() => onMode('matrix')}
               className={cx(
                 'cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors',
                 mode === 'matrix' ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs' : 'text-[var(--ink-2)] hover:text-[var(--ink)]',
               )}
             >
-              10题矩阵
+              {probCount}题矩阵
             </button>
           </div>
-          <a
-            href={csvUrl('total')}
-            download
-            onClick={() => hit({ k: 'csv', t: 'total' })}
+          <button
+            type="button"
+            onClick={exportCsv}
             className="editorial-btn px-2.5 py-1 text-xs"
-            title="导出完整总榜与 10 道算子得分（UTF-8 CSV）"
+            title={
+              isFiltered
+                ? `导出当前筛选出的 ${filtered.length} 支队伍（UTF-8 CSV，支持离线降级）`
+                : `导出完整总榜与全部 ${probCount} 道算子得分（UTF-8 CSV）`
+            }
           >
-            CSV
-          </a>
+            CSV{isFiltered ? ` (${filtered.length})` : ''}
+          </button>
         </div>
       </div>
 
       {/* Table */}
       <div className="editorial-panel overflow-hidden">
-        <div className="flex items-center justify-between border-b border-[var(--rule)] px-4 py-2 text-xs text-[var(--ink-2)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] px-4 py-2 text-xs text-[var(--ink-2)]">
           <span>
             共 <strong className="num text-[var(--ink)]">{fmtInt(filtered.length)}</strong> 支队伍
-            {mode === 'spark' ? ' · 柱条为 10 题得分轮廓（红=单题第 1）' : ' · 点击表头算子名进入单题耗时榜'}
+            {mode === 'spark'
+              ? ` · 柱条为 ${probCount} 题得分轮廓（红=单题第 1）`
+              : ' · 点击算子名可按该题排序，点 ↗ 进单题耗时榜'}
           </span>
-          <span className="hidden text-[11px] text-[var(--ink-3)] sm:inline">点击任意队伍查看 10 题提分诊断</span>
+          <div className="flex items-center gap-2 text-[11px] text-[var(--ink-3)]">
+            {sortKey !== 'score' || sortAsc ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSortKey('score');
+                  setSortAsc(false);
+                }}
+                className="cursor-pointer text-[var(--signal)] hover:underline"
+              >
+                恢复默认排名排序
+              </button>
+            ) : (
+              <span className="hidden sm:inline">点击表头可排序 · 点击队伍开诊断 / 沙盘 / PK</span>
+            )}
+          </div>
         </div>
 
         {!shown.length ? (
@@ -145,16 +233,42 @@ export function TotalBoardTable({
         ) : (
           <div className="overflow-x-auto">
             {mode === 'spark' ? (
-              <table className="w-full min-w-[680px] border-collapse text-left text-[13px]">
+              <table className="w-full min-w-[700px] border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-[var(--rule)] text-[11px] font-medium text-[var(--ink-3)]">
                     <th className="w-10 py-2.5 pl-3 pr-1"></th>
                     <th className="w-14 py-2.5 px-2">名次</th>
-                    <th className="py-2.5 px-2">队伍</th>
-                    <th className="py-2.5 px-2 text-right">加权总分</th>
-                    <th className="py-2.5 px-3">10 题得分轮廓</th>
-                    <th className="py-2.5 px-2 text-right">通过</th>
-                    <th className="py-2.5 px-2 text-right">提交</th>
+                    <th className="py-2.5 px-2">
+                      <button type="button" onClick={() => toggleSort('recent')} className="cursor-pointer hover:text-[var(--ink)]">
+                        队伍 / 活跃{sortArrow('recent')}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-2 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button type="button" onClick={() => toggleSort('score')} className="cursor-pointer hover:text-[var(--ink)]">
+                          加权总分{sortArrow('score')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('weighted')}
+                          className="cursor-pointer text-[10px] opacity-80 hover:text-[var(--ink)]"
+                          title="按不含榜首奖励的基础加权分排序"
+                        >
+                          (基础{sortArrow('weighted')})
+                        </button>
+                      </div>
+                    </th>
+                    <th className="py-2.5 px-3">{probCount} 题得分轮廓</th>
+                    <th className="py-2.5 px-2 text-right">
+                      <button type="button" onClick={() => toggleSort('pass')} className="cursor-pointer hover:text-[var(--ink)]">
+                        通过{sortArrow('pass')}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-2 text-right">
+                      <button type="button" onClick={() => toggleSort('subs')} className="cursor-pointer hover:text-[var(--ink)]">
+                        提交{sortArrow('subs')}
+                      </button>
+                    </th>
                     <th className="py-2.5 pl-2 pr-4 text-right">距上一档</th>
                   </tr>
                 </thead>
@@ -165,10 +279,10 @@ export function TotalBoardTable({
                     const starred = starSet.has(r.teamKey);
                     const gapLabel =
                       r.rank === 1
-                        ? shown[1]
-                          ? `领先 +${fmtScore(r.score - shown[1].score)}`
+                        ? snap.total.rows[1]
+                          ? `领先 +${fmtScore(r.score - snap.total.rows[1].score)}`
                           : '领跑'
-                        : prev && filter === 'all' && !query
+                        : prev && isDefaultOrder
                           ? `-${fmtScore(Math.max(0, prev.score - r.score))}`
                           : `-${fmtScore(Math.max(0, topScore - r.score))}`;
 
@@ -178,7 +292,7 @@ export function TotalBoardTable({
                         onClick={() => onOpenTeam(r.teamKey)}
                         className={cx(
                           'cv-row cursor-pointer border-b border-[var(--rule)] transition-colors last:border-b-0 hover:bg-[var(--surface-hover)]',
-                          starred && 'bg-[var(--signal-soft)]/50',
+                          starred && 'bg-[var(--signal-surface)]',
                           diff && 'flash-row',
                         )}
                       >
@@ -205,17 +319,23 @@ export function TotalBoardTable({
                         </td>
                         <td className="num py-2.5 px-2 text-right">
                           <div className="text-[14px] font-semibold text-[var(--ink)]">{fmtScore(r.score)}</div>
-                          {r.leaderBonus > 0 && (
-                            <div className="text-[10.5px] text-[var(--ink-3)]">加权 {fmtScore(r.weightedScore)}</div>
+                          {(r.leaderBonus > 0 || sortKey === 'weighted') && (
+                            <div className="text-[10.5px] text-[var(--ink-3)]">基础 {fmtScore(r.weightedScore)}</div>
                           )}
                         </td>
                         <td className="py-2.5 px-3">
                           <Sparkbar row={r} problems={snap.problems} />
                         </td>
-                        <td className="num py-2.5 px-2 text-right">
-                          <span className={r.passCount >= snap.problems.length ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink-2)]'}>
-                            {r.passCount}/{snap.problems.length}
+                        <td
+                          className="num py-2.5 px-2 text-right"
+                          title={r.attemptCount > r.passCount ? `已通过 ${r.passCount} 题 · 已尝试 ${r.attemptCount} 题` : undefined}
+                        >
+                          <span className={probCount > 0 && r.passCount >= probCount ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink-2)]'}>
+                            {r.passCount}/{probCount}
                           </span>
+                          {r.attemptCount > r.passCount && (
+                            <div className="text-[10px] text-[var(--ink-3)]">尝 {r.attemptCount}</div>
+                          )}
                         </td>
                         <td className="num py-2.5 px-2 text-right text-xs text-[var(--ink-2)]">{fmtInt(r.submissionCount)}</td>
                         <td
@@ -235,54 +355,102 @@ export function TotalBoardTable({
               <table className="w-full min-w-[1040px] border-collapse text-left text-[12.5px]">
                 <thead>
                   <tr className="border-b border-[var(--rule)] text-[10.5px] font-medium text-[var(--ink-3)]">
-                    <th className="sticky left-0 z-10 w-10 bg-[var(--surface)] py-2.5 pl-3 pr-1"></th>
-                    <th className="sticky left-10 z-10 w-12 bg-[var(--surface)] py-2.5 px-1.5">#</th>
-                    <th className="sticky left-22 z-10 min-w-[155px] border-r border-[var(--rule)] bg-[var(--surface)] py-2.5 px-2">队伍</th>
-                    <th className="py-2.5 px-2 text-right">总分</th>
-                    {snap.problems.map((pb) => (
-                      <th key={pb.meta.slug} className="py-2 px-1.5 text-center">
-                        <button
-                          type="button"
-                          onClick={() => onPickProblem(pb.meta.slug)}
-                          className="cursor-pointer transition-colors hover:text-[var(--signal)]"
-                          title={`查看 ${pb.meta.title} 单题榜（权重 ×${pb.meta.difficulty}）`}
-                        >
-                          <div className="max-w-[74px] truncate font-medium text-[var(--ink-2)]">{pb.meta.title}</div>
-                          <div className="num text-[10px] text-[var(--ink-3)]">×{pb.meta.difficulty}</div>
-                        </button>
-                      </th>
-                    ))}
+                    <th className="w-9 bg-[var(--surface)] py-2.5 pl-3 pr-1 sm:sticky sm:left-0 sm:z-10"></th>
+                    <th className="sticky left-0 z-10 w-11 bg-[var(--surface)] py-2.5 px-1.5 sm:left-9">#</th>
+                    <th className="sticky left-11 z-10 min-w-[116px] border-r border-[var(--rule)] bg-[var(--surface)] py-2.5 px-2 sm:left-20 sm:min-w-[155px]">
+                      队伍
+                    </th>
+                    <th className="py-2.5 px-2 text-right">
+                      <button type="button" onClick={() => toggleSort('score')} className="cursor-pointer hover:text-[var(--ink)]">
+                        总分{sortArrow('score')}
+                      </button>
+                    </th>
+                    {snap.problems.map((pb) => {
+                      const opSortKey: TotalSortKey = `op:${pb.meta.slug}`;
+                      return (
+                        <th key={pb.meta.slug} className="py-2 px-1.5 text-center">
+                          <div className="inline-flex flex-col items-center">
+                            <button
+                              type="button"
+                              onClick={() => toggleSort(opSortKey)}
+                              className="cursor-pointer transition-colors hover:text-[var(--signal)]"
+                              title={`按 ${pb.meta.title} 得分排序`}
+                            >
+                              <div className="max-w-[76px] truncate font-medium text-[var(--ink-2)]">
+                                {pb.meta.title}
+                                {sortArrow(opSortKey)}
+                              </div>
+                            </button>
+                            <div className="num flex items-center gap-1 text-[10px] text-[var(--ink-3)]">
+                              <span>×{pb.meta.difficulty}</span>
+                              <button
+                                type="button"
+                                onClick={() => onPickProblem(pb.meta.slug)}
+                                className="cursor-pointer hover:text-[var(--signal)]"
+                                title={`进入 ${pb.meta.title} 单题耗时榜`}
+                              >
+                                ↗
+                              </button>
+                            </div>
+                          </div>
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody>
                   {shown.map((r) => {
                     const starred = starSet.has(r.teamKey);
+                    const stickyBg = starred
+                      ? 'bg-[var(--signal-surface)] group-hover:bg-[var(--surface-hover)]'
+                      : 'bg-[var(--surface)] group-hover:bg-[var(--surface-hover)]';
                     return (
                       <tr
                         key={r.teamKey}
                         onClick={() => onOpenTeam(r.teamKey)}
                         className={cx(
-                          'cv-row cursor-pointer border-b border-[var(--rule)] transition-colors last:border-b-0 hover:bg-[var(--surface-hover)]',
-                          starred && 'bg-[var(--signal-soft)]/45',
+                          'group cv-row cursor-pointer border-b border-[var(--rule)] transition-colors last:border-b-0 hover:bg-[var(--surface-hover)]',
+                          starred && 'bg-[var(--signal-surface)]',
                         )}
                       >
-                        <td className="sticky left-0 z-10 bg-[var(--surface)] py-2 pl-3 pr-1">
+                        <td className={cx('py-2 pl-3 pr-1 transition-colors sm:sticky sm:left-0 sm:z-10', stickyBg)}>
                           <StarButton on={starred} onClick={() => toggle(r.teamKey)} label={r.name} />
                         </td>
-                        <td className="sticky left-10 z-10 bg-[var(--surface)] py-2 px-1.5">
+                        <td className={cx('sticky left-0 z-10 py-2 px-1.5 transition-colors sm:left-9', stickyBg)}>
                           <RankMark rank={r.rank} />
                         </td>
-                        <td className="sticky left-22 z-10 max-w-[190px] truncate border-r border-[var(--rule)] bg-[var(--surface)] py-2 px-2">
+                        <td
+                          className={cx(
+                            'sticky left-11 z-10 max-w-[120px] truncate border-r border-[var(--rule)] py-2 px-2 transition-colors sm:left-20 sm:max-w-[190px]',
+                            stickyBg,
+                          )}
+                        >
                           <span className="font-medium text-[var(--ink)]">{r.name}</span>
-                          {r.leaderBonus > 0 && <span className="ml-1.5"><CrownPill bonus={r.leaderBonus} /></span>}
+                          {r.leaderBonus > 0 && (
+                            <span className="ml-1.5">
+                              <CrownPill bonus={r.leaderBonus} />
+                            </span>
+                          )}
                         </td>
                         <td className="num py-2 px-2 text-right font-semibold text-[var(--ink)]">{fmtScore(r.score)}</td>
                         {snap.problems.map((pb) => {
                           const cell = r.problems[pb.meta.slug];
                           if (!cell) {
                             return (
-                              <td key={pb.meta.slug} className="num py-2 px-1 text-center text-[11px] text-[var(--ink-3)]/60">
+                              <td key={pb.meta.slug} className="num py-2 px-1 text-center text-[11px] text-[var(--ink-3)]/55">
                                 —
+                              </td>
+                            );
+                          }
+                          if (cell.score <= 0) {
+                            return (
+                              <td key={pb.meta.slug} className="py-2 px-1 text-center">
+                                <span
+                                  className="num inline-block min-w-[44px] rounded border border-dashed border-[var(--rule)] px-1.5 py-0.5 text-[10.5px] text-[var(--ink-3)]"
+                                  title={`${pb.meta.title}: 已尝试未通过${cell.status ? `（${cell.status}）` : '（0 分）'}`}
+                                >
+                                  未过
+                                </span>
                               </td>
                             );
                           }
@@ -336,7 +504,7 @@ function Sparkbar({ row, problems }: { row: TotalRow; problems: ProblemBoard[] }
 
   return (
     <div className="flex items-center gap-2.5">
-      <div className="flex h-5 items-end gap-[3px]" aria-label="10 道算子得分柱状轮廓">
+      <div className="flex h-5 items-end gap-[3px]" aria-label={`${problems.length} 道算子得分柱状轮廓`}>
         {problems.map((pb) => {
           const cell = row.problems[pb.meta.slug];
           const score = cell?.score ?? 0;
@@ -345,7 +513,13 @@ function Sparkbar({ row, problems }: { row: TotalRow; problems: ProblemBoard[] }
             <span
               key={pb.meta.slug}
               style={{ height: `${h}px` }}
-              title={`${pb.meta.title} (×${pb.meta.difficulty}): ${cell ? `${fmtScore(cell.score)} 分 · #${cell.rank}${cell.isLeader ? ' 👑榜首' : ''}` : '暂无通过成绩'}`}
+              title={`${pb.meta.title} (×${pb.meta.difficulty}): ${
+                cell
+                  ? cell.score > 0
+                    ? `${fmtScore(cell.score)} 分 · #${cell.rank}${cell.isLeader ? ' 👑榜首' : ''}`
+                    : `已尝试未通过${cell.status ? `（${cell.status}）` : ''}`
+                  : '暂无提交'
+              }`}
               className={cx(
                 'block w-[7px] rounded-t-[1.5px] transition-opacity',
                 cell?.isLeader

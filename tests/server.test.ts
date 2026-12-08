@@ -38,8 +38,22 @@ function fixtureSnapshot(): Snapshot {
         submittedAt: '2026-11-25T08:00:00.000Z',
         testcases: [{ time: 3.55, ratio: 1.014 }],
       },
+      {
+        rank: 2,
+        teamKey: 'team-b',
+        teamId: 'team-b',
+        teamObjectId: 'obj-b',
+        displayId: 4872,
+        name: 'Beta',
+        submitter: 'dev2',
+        submitterId: 11,
+        score: 80.0,
+        status: 'Pass',
+        submittedAt: '2026-11-25T07:30:00.000Z',
+        testcases: [{ time: 3.85, ratio: 1.1 }],
+      },
     ]),
-    reportedTotal: 1,
+    reportedTotal: 2,
     truncated: false,
     error: null,
     stale: false,
@@ -61,6 +75,23 @@ function fixtureSnapshot(): Snapshot {
         passCount: 1,
         attemptCount: 1,
         submissionCount: 12,
+        latestSubmitAt: null,
+        problems: {},
+      },
+      {
+        rank: 2,
+        teamKey: 'team-b',
+        teamId: 'team-b',
+        teamObjectId: 'obj-b',
+        displayId: 4872,
+        name: 'Beta',
+        score: 240.0,
+        weightedScore: 0,
+        leaderBonus: 0,
+        leaderCount: 0,
+        passCount: 1,
+        attemptCount: 1,
+        submissionCount: 18,
         latestSubmitAt: null,
         problems: {},
       },
@@ -106,12 +137,48 @@ describe('HTTP API, CSV & MCP integration', () => {
   test('health, snapshot, stats auth, and stateless MCP work end-to-end', async () => {
     const snap = fixtureSnapshot();
     const stats = new VisitStats(memoryKV());
+    const historyFixture = {
+      ok: true as const,
+      points: [
+        {
+          at: Date.parse('2026-11-25T08:00:00.000Z'),
+          cutoffs: { '1': 288.84 },
+          fullPassCount: 2,
+          scoredCount: 2,
+          submissionCount: 154728,
+          problems: { concatd: { top1: 86.28, top10: null, tbest: [3.5] } },
+        },
+      ],
+      events: [
+        {
+          id: 'ev-1',
+          kind: 'crown' as const,
+          boardId: 'concatd',
+          boardTitle: 'ConcatD',
+          teamKey: 'team-a',
+          name: '=bakubaku',
+          rank: 1,
+          prevRank: 2,
+          score: 86.28,
+          prevScore: 80.0,
+          detail: '夺得榜首',
+          detectedAt: Date.parse('2026-11-25T08:30:00.000Z'),
+        },
+      ],
+    };
+    const gzBytes = Bun.gzipSync(JSON.stringify(snap)).buffer;
     const api = createApi({
       runtime: 'bun',
       pushIntervalMs: 30_000,
       snapshot: async () => ({ snap, via: 'fixture' }),
+      snapshotGzip: async () => ({ gz: gzBytes, via: 'fixture-gz' }),
+      history: async () => historyFixture,
       stats: () => ({ backend: stats, key: 'secret-key', ctx: { ua: 'Mozilla/5.0', ip: '1.2.3.4', geo: 'CN' } }),
-      mcpSource: { getSnapshot: async () => snap, now: () => Date.parse('2026-11-25T09:01:00.000Z') },
+      mcpSource: {
+        getSnapshot: async () => snap,
+        getHistory: async () => historyFixture,
+        now: () => Date.parse('2026-11-25T09:01:00.000Z'),
+      },
     });
 
     const healthRes = await api.request('/api/health');
@@ -122,6 +189,18 @@ describe('HTTP API, CSV & MCP integration', () => {
     const snapRes = await api.request('/api/snapshot');
     expect(snapRes.status).toBe(200);
     expect(snapRes.headers.get('X-Source')).toBe('fixture');
+
+    const snapGzRes = await api.request('/api/snapshot', { headers: { 'Accept-Encoding': 'gzip' } });
+    expect(snapGzRes.status).toBe(200);
+    expect(snapGzRes.headers.get('Content-Encoding')).toBe('gzip');
+    expect(snapGzRes.headers.get('X-Source')).toBe('fixture-gz');
+
+    const histRes = await api.request('/api/history');
+    expect(histRes.status).toBe(200);
+    const histBody = (await histRes.json()) as any;
+    expect(histBody.ok).toBe(true);
+    expect(histBody.points).toHaveLength(1);
+    expect(histBody.events).toHaveLength(1);
 
     // Stats unauthorized returns 404
     const unauth = await api.request('/api/stats');
@@ -148,9 +227,11 @@ describe('HTTP API, CSV & MCP integration', () => {
       expect(tools.tools.map((t) => t.name).sort()).toEqual([
         'ict_analyze_cutoff',
         'ict_analyze_problem',
+        'ict_compare_teams',
         'ict_get_team',
         'ict_list_boards',
         'ict_query_leaderboard',
+        'ict_recent_activity',
       ]);
 
       const listed = await client.callTool({ name: 'ict_list_boards', arguments: {} });
@@ -162,6 +243,17 @@ describe('HTTP API, CSV & MCP integration', () => {
       const teamData = teamDiag.structuredContent as any;
       expect(teamData.ok).toBe(true);
       expect(teamData.total.leaderBonus).toBe(30);
+
+      const cmpRes = await client.callTool({ name: 'ict_compare_teams', arguments: { teamA: '4871', teamB: 'Beta' } });
+      const cmpData = cmpRes.structuredContent as any;
+      expect(cmpData.ok).toBe(true);
+      expect(cmpData.summary.totalDiff).toBeCloseTo(48.84, 2);
+
+      const actRes = await client.callTool({ name: 'ict_recent_activity', arguments: { hours: 4 } });
+      const actData = actRes.structuredContent as any;
+      expect(actData.ok).toBe(true);
+      expect(actData.submissions).toHaveLength(2);
+      expect(actData.persistedEvents).toHaveLength(1);
     } finally {
       await client.close();
     }

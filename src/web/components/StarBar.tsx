@@ -1,35 +1,58 @@
-import { fmtScore } from '../../shared/format.ts';
+import { useMemo } from 'react';
+import { fmtInt, fmtScore } from '../../shared/format.ts';
 import { nextTierForRow } from '../../shared/insights.ts';
 import type { Snapshot } from '../../shared/types.ts';
 import { useStars } from '../lib/stars.ts';
 import { CrownPill } from './ui.tsx';
 
-export function StarBar({ snap, onOpenTeam }: { snap: Snapshot; onOpenTeam: (key: string) => void }) {
+export function StarBar({
+  snap,
+  onOpenTeam,
+  onCompareTeams,
+}: {
+  snap: Snapshot;
+  onOpenTeam: (key: string) => void;
+  onCompareTeams?: (keyA: string, keyB: string) => void;
+}) {
   const { keys, toggle, clear } = useStars();
-  if (!keys.length) return null;
 
-  const starredRows = keys
-    .map((k) => snap.total.rows.find((r) => r.teamKey === k))
-    .filter((r): r is NonNullable<typeof r> => Boolean(r));
+  const rowMap = useMemo(() => new Map(snap.total.rows.map((r) => [r.teamKey, r])), [snap.total.rows]);
+
+  const starredRows = useMemo(
+    () => keys.map((k) => rowMap.get(k)).filter((r): r is NonNullable<typeof r> => Boolean(r)),
+    [keys, rowMap],
+  );
 
   if (!starredRows.length) return null;
   const topScore = snap.total.rows[0]?.score ?? 0;
 
   return (
     <section className="editorial-panel px-4 py-3">
-      <div className="mb-2.5 flex items-center justify-between gap-2">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-medium text-[var(--ink-2)]">
           <span className="text-[var(--signal)]">★</span>
           <span>已关注队伍（{starredRows.length}）</span>
-          <span className="hidden text-[11px] text-[var(--ink-3)] sm:inline">· 仅保存在本地浏览器，点击查看 10 题提分诊断</span>
+          <span className="hidden text-[11px] text-[var(--ink-3)] sm:inline">· 仅保存在本地浏览器，点击查看全题诊断与沙盘</span>
         </div>
-        <button
-          type="button"
-          onClick={clear}
-          className="cursor-pointer text-[11px] text-[var(--ink-3)] transition-colors hover:text-[var(--ink)]"
-        >
-          清空
-        </button>
+        <div className="flex items-center gap-2.5">
+          {starredRows.length >= 2 && onCompareTeams && (
+            <button
+              type="button"
+              onClick={() => onCompareTeams(starredRows[0]!.teamKey, starredRows[1]!.teamKey)}
+              className="editorial-btn px-2.5 py-0.5 text-[11px]"
+              title={`对比 ${starredRows[0]!.name} vs ${starredRows[1]!.name}`}
+            >
+              ⚔ 关注队伍 PK
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={clear}
+            className="cursor-pointer text-[11px] text-[var(--ink-3)] transition-colors hover:text-[var(--ink)]"
+          >
+            清空
+          </button>
+        </div>
       </div>
       <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
         {starredRows.map((r) => {
@@ -50,7 +73,7 @@ export function StarBar({ snap, onOpenTeam }: { snap: Snapshot; onOpenTeam: (key
                   <CrownPill bonus={r.leaderBonus} count={r.leaderCount} />
                 </div>
                 <div className="num mt-0.5 text-[11px] text-[var(--ink-3)]">
-                  通过 {r.passCount}/{snap.problems.length}
+                  通过 {r.passCount}/{snap.problems.length} · 提交 {fmtInt(r.submissionCount)}
                   {tier ? ` · 距 #${tier.targetRank} 差 ${fmtScore(tier.gap)}` : r.rank === 1 ? ' · 当前领跑全场' : ''}
                   {r.rank > 1 && gapTop > 0 && tier?.targetRank !== 1 ? ` · 距榜首 ${fmtScore(gapTop)}` : ''}
                 </div>

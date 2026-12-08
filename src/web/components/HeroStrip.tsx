@@ -1,5 +1,5 @@
-import { contestProgress, fmtCompact, fmtFullTime, fmtInt, fmtScore } from '../../shared/format.ts';
-import { operatorBatchScheduleLabel } from '../../shared/schedule.ts';
+import { fmtCompact, fmtFullTime, fmtInt, fmtScore } from '../../shared/format.ts';
+import { batchScheduleProgress, operatorBatchScheduleLabel } from '../../shared/schedule.ts';
 import type { Snapshot } from '../../shared/types.ts';
 import { useNow } from '../lib/hooks.ts';
 
@@ -7,9 +7,10 @@ export function HeroStrip({ snap, onOpenTeam }: { snap: Snapshot; onOpenTeam: (k
   const now = useNow(60_000);
   const { contest, total, problems } = snap;
   const topTeam = total.rows[0] ?? null;
-  const fullPassCount = total.rows.filter((r) => r.passCount >= problems.length && problems.length > 0).length;
+  const probCount = problems.length;
+  const fullPassCount = probCount > 0 ? total.rows.filter((r) => r.passCount >= probCount).length : 0;
   const scoredCount = total.rows.filter((r) => r.score > 0).length;
-  const prog = contestProgress(contest.startTime, contest.endTime, now);
+  const prog = batchScheduleProgress(contest.startTime, contest.endTime, now);
   const cannVer = problems[0]?.meta.cannVersion || '9.1.0';
   const totalWeight = problems.reduce((s, p) => s + p.meta.difficulty, 0);
 
@@ -44,16 +45,49 @@ export function HeroStrip({ snap, onOpenTeam }: { snap: Snapshot; onOpenTeam: (k
             </p>
             <p className="mt-1 text-[11px] text-[var(--ink-3)]">{operatorBatchScheduleLabel()}</p>
           </div>
-          <div className="w-full sm:w-56">
-            <div className="num flex items-center justify-between text-[11px] text-[var(--ink-2)]">
-              <span>{prog.status === 'active' ? `距截榜剩余 ${prog.remainDays} 天` : prog.status === 'ended' ? '赛事已结束' : '尚未开赛'}</span>
-              <span>{prog.pct.toFixed(0)}%</span>
+          <div
+            className="w-full sm:w-64"
+            title={`总决赛进度 ${prog.overallPct.toFixed(0)}%（总剩余 ${prog.overallRemainDays} 天，终榜截至 ${fmtFullTime(contest.endTime).slice(0, 10)}）`}
+          >
+            <div className="num flex items-center justify-between text-[11px]">
+              <span className="font-medium text-[var(--ink)]">
+                {prog.phase === 'ended' ? (
+                  '赛事已结束'
+                ) : (
+                  <>
+                    {prog.milestoneLabel}{' '}
+                    <strong className={prog.milestoneRemainDays <= 21 ? 'text-[var(--signal)]' : 'text-[var(--ink)]'}>
+                      {prog.milestoneRemainDays} 天
+                    </strong>
+                  </>
+                )}
+              </span>
+              <span className="text-[var(--ink-3)]">{prog.phaseLabel}</span>
             </div>
-            <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
-              <div className="h-full bg-[var(--signal)] transition-all" style={{ width: `${Math.min(100, Math.max(2, prog.pct))}%` }} />
+            <div className="relative mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
+              <div
+                className="h-full bg-[var(--signal)] transition-all"
+                style={{ width: `${Math.min(100, Math.max(2, prog.overallPct))}%` }}
+              />
+              {/* 第一批截榜与第二批开题刻度 */}
+              {prog.batch1EndPct > 2 && prog.batch1EndPct < 98 && (
+                <span
+                  className="absolute top-0 bottom-0 w-[1.5px] bg-[var(--ink)]/55"
+                  style={{ left: `${prog.batch1EndPct}%` }}
+                  title="第一批截至 2026-12-28"
+                />
+              )}
+              {prog.batch2StartPct > 2 && prog.batch2StartPct < 98 && (
+                <span
+                  className="absolute top-0 bottom-0 w-[1.5px] bg-[var(--gold)]/70"
+                  style={{ left: `${prog.batch2StartPct}%` }}
+                  title="第二批开题 2027-01-05"
+                />
+              )}
             </div>
             <div className="num mt-1 flex justify-between text-[10px] text-[var(--ink-3)]">
               <span>{fmtFullTime(contest.startTime).slice(0, 10)}</span>
+              <span className="text-[var(--ink-2)]">一批 12-28</span>
               <span>{fmtFullTime(contest.endTime).slice(0, 10)}</span>
             </div>
           </div>
@@ -102,7 +136,7 @@ export function HeroStrip({ snap, onOpenTeam }: { snap: Snapshot; onOpenTeam: (k
           </div>
 
           <div className="lg:border-l lg:border-[var(--rule)] lg:pl-5">
-            <div className="text-xs text-[var(--ink-2)]">10 题全通队伍</div>
+            <div className="text-xs text-[var(--ink-2)]">{probCount} 题全通队伍</div>
             <div className="num mt-1 flex items-baseline gap-1.5 text-2xl font-light tracking-tight text-[var(--ink)] sm:text-[28px]">
               <span>{fmtInt(fullPassCount)}</span>
               <span className="text-sm text-[var(--ink-3)]">队</span>

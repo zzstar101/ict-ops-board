@@ -1,20 +1,25 @@
-// 公开只读 MCP 工具：5 个有界、免认证的查榜与分析工具。
+// 公开只读 MCP 工具：7 个有界、免认证的查榜与分析工具。
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import {
+  compareTeams,
   computeCutoffs,
   diagnoseTeam,
   nearSweepTeams,
   nextTierForRow,
   operatorBattles,
+  recentActivity,
   searchProblemRows,
   searchTotalRows,
+  visibleCaseLeaders,
+  visibleEfficiencyOf,
 } from '../shared/insights.ts';
-import type { Snapshot } from '../shared/types.ts';
+import type { HistoryPayload, Snapshot } from '../shared/types.ts';
 import { getSnapshot } from './upstream.ts';
 
 export interface McpDataSource {
   getSnapshot(): Promise<Snapshot>;
+  getHistory?(): Promise<HistoryPayload>;
   now?(): number;
 }
 
@@ -393,7 +398,118 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
           status: 'ok',
           meta: buildMeta(pb.fetchedAt, pb.stale, pb.error, at, snap.generatedAt),
           problem: pb.meta,
-          top10: pb.rows.slice(0, 10),
+          visibleCaseLeaders: visibleCaseLeaders(pb),
+          top10: pb.rows.slice(0, 10).map((r) => ({
+            ...r,
+            ...visibleEfficiencyOf(r),
+          })),
+        };
+      }),
+  );
+
+  server.registerTool(
+    'ict_compare_teams',
+    {
+      title: '两支队伍全题横向 PK 对比',
+      description: '输入两支队伍的 teamId / displayId / 精确队名，对比双方总分、基础加权分、榜首奖励以及每道算子题的分差与公开用例表现。',
+      inputSchema: z
+        .object({
+          teamA: teamIdSchema.describe('队伍 A（基准队伍）'),
+          teamB: teamIdSchema.describe('队伍 B（对比对手）'),
+        })
+        .strict(),
+      outputSchema,
+      annotations,
+    },
+    ({ teamA, teamB }) =>
+      run(async () => {
+        const snap = await source.getSnapshot();
+        const at = now();
+        const keyA = findTeamKey(snap, teamA);
+        const keyB = findTeamKey(snap, teamB);
+        if (!keyA) return { ok: false, status: 'not_found', team: teamA, message: `未找到队伍 ${teamA}` };
+        if (!keyB) return { ok: false, status: 'not_found', team: teamB, message: `未找到队伍 ${teamB}` };
+        const cmp = compareTeams(snap, keyA, keyB);
+        if (!cmp) return { ok: false, status: 'not_found', message: '总榜中缺少指定队伍' };
+        const trailingForA = [...cmp.items]
+          .filter((x) => x.netDiff < 0)
+          .sort((a, b) => a.netDiff - b.netDiff)
+          .slice(0, 3);
+        const leadingForA = [...cmp.items]
+          .filter((x) => x.netDiff > 0)
+          .sort((a, b) => b.netDiff - a.netDiff)
+          .slice(0, 3);
+        return {
+          ok: true,
+          status: 'ok',
+          meta: buildMeta(snap.total.fetchedAt, snap.total.stale, snap.total.error, at, snap.generatedAt),
+          summary: {
+            teamA: { name: cmp.teamA.name, rank: cmp.teamA.rank, score: cmp.teamA.score, weightedScore: cmp.teamA.weightedScore, leaderBonus: cmp.teamA.leaderBonus, passCount: cmp.teamA.passCount },
+            teamB: { name: cmp.teamB.name, rank: cmp.teamB.rank, score: cmp.teamB.score, weightedScore: cmp.teamB.weightedScore, leaderBonus: cmp.teamB.leaderBonus, passCount: cmp.teamB.passCount },
+            totalDiff: cmp.totalDiff,
+            weightedDiff: cmp.weightedDiff,
+            bonusDiff: cmp.bonusDiff,
+            winsA: cmp.winsA,
+            winsB: cmp.winsB,
+            ties: cmp.ties,
+          },
+          trailingForA,
+          leadingForA,
+          problems: cmp.items.map(({ visibleTestcases: _vt, testcasesA, testcasesB, ...rest }) => ({
+            ...rest,
+            avgRatioA: testcasesA.filter((t) => !t.status && t.ratio != null).reduce((s, t, _, a) => s + t.ratio! / a.length, 0) || null,
+            avgRatioB: testcasesB.filter((t) => !t.status && t.ratio != null).reduce((s, t, _, a) => s + t.ratio! / a.length, 0) || null,
+          })),
+        };
+      }),
+  );
+
+  server.registerTool(
+    'ict_recent_activity',
+    {
+      title: '查询近期刷分动态与破纪录事件',
+      description: '查询指定小时数内各题最新有效成绩刷新（可按算子或队伍筛选），并附带服务端持久化的榜首易主与 tbest 破纪录事件流。',
+      inputSchema: z
+        .object({
+          hours: z.number().min(0.5).max(168).default(24).describe('时间窗口（小时，0.5..168，默认 24）'),
+          boardId: z.string().trim().max(60).optional().describe('可选算子 slug 过滤'),
+          team: teamIdSchema.optional().describe('可选队伍过滤'),
+          limit: z.number().int().min(1).max(100).default(30),
+        })
+        .strict(),
+      outputSchema,
+      annotations,
+    },
+    (args) =>
+      run(async () => {
+        const snap = await source.getSnapshot();
+        const at = now();
+        const windowMs = args.hours * 3600_000;
+        const slugFilter = args.boardId ? args.boardId.toLowerCase() : '';
+        if (slugFilter && !snap.problems.some((p) => p.meta.slug === slugFilter)) {
+          return { ok: false, status: 'not_found', boardId: args.boardId, message: '未找到该算子题' };
+        }
+        const teamKey = args.team ? findTeamKey(snap, args.team) : null;
+        if (args.team && !teamKey) {
+          return { ok: false, status: 'not_found', team: args.team, message: '未找到该队伍' };
+        }
+        let items = recentActivity(snap, windowMs, slugFilter, at, false);
+        if (teamKey) items = items.filter((x) => x.teamKey === teamKey);
+
+        const hist = source.getHistory ? await source.getHistory().catch(() => null) : null;
+        const cutoffMs = at - windowMs;
+        let events = (hist?.events ?? []).filter((e) => e.detectedAt >= cutoffMs);
+        if (slugFilter) events = events.filter((e) => e.boardId === slugFilter);
+        if (teamKey) events = events.filter((e) => e.teamKey === teamKey);
+
+        return {
+          ok: true,
+          status: items.length || events.length ? 'ok' : 'empty',
+          hours: args.hours,
+          meta: buildMeta(snap.total.fetchedAt, snap.total.stale, snap.total.error, at, snap.generatedAt),
+          totalSubmissions: items.length,
+          submissions: items.slice(0, args.limit),
+          persistedEvents: events.slice(0, 30),
         };
       }),
   );

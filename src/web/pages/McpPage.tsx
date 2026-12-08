@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { Footer } from '../components/Footer.tsx';
-import { MCP_TOOLS, mcpEndpointUrl } from '../lib/mcp.ts';
+import { MCP_FALLBACK_ENDPOINT, MCP_TOOLS, mcpEndpointUrl } from '../lib/mcp.ts';
 import { cycleThemeMode, useThemeMode } from '../lib/theme.ts';
 
 export function McpPage() {
@@ -61,6 +61,21 @@ export function McpPage() {
               {copied === 'url' ? '已复制' : '复制地址'}
             </button>
           </div>
+          {endpoint !== MCP_FALLBACK_ENDPOINT && endpoint.includes('ict.nerv-base.com') && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-[var(--ink-3)]">
+              <span>若非浏览器客户端触发自定义域 WAF，可改用直连备用端点：</span>
+              <code className="num rounded border border-[var(--rule)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] text-[var(--ink-2)]">
+                {MCP_FALLBACK_ENDPOINT}
+              </code>
+              <button
+                type="button"
+                className="editorial-btn px-2 py-0.5 text-[11px]"
+                onClick={() => copy('fallback', MCP_FALLBACK_ENDPOINT)}
+              >
+                {copied === 'fallback' ? '已复制' : '复制备用地址'}
+              </button>
+            </div>
+          )}
         </section>
 
         <section className="grid gap-4 md:grid-cols-2">
@@ -91,7 +106,7 @@ export function McpPage() {
 
         <section className="editorial-panel overflow-hidden">
           <div className="border-b border-[var(--rule)] px-4 py-3">
-            <h2 className="text-sm font-semibold text-[var(--ink)]">提供的 5 个只读工具</h2>
+            <h2 className="text-sm font-semibold text-[var(--ink)]">提供的 {MCP_TOOLS.length} 个只读工具</h2>
           </div>
           <div className="divide-y divide-[var(--rule)]">
             {MCP_TOOLS.map((t) => (
@@ -114,7 +129,8 @@ export function McpPage() {
             <li>「帮我查一下 <code className="num text-[var(--ink)]">bakubaku</code> 和 <code className="num text-[var(--ink)]">花花公子</code> 目前在 10 道算子题上的差距，哪道题最适合追分？」</li>
             <li>「列出当前 10 道算子的榜首归属，哪道权重 ×3 的题冠亚军分差最小？」</li>
             <li>「看看 <code className="num text-[var(--ink)]">ConcatD</code> 前 5 名在 5 个公开用例上的实测耗时与 tbest 倍率。」</li>
-            <li>「总榜前 50 名的分数线是多少？目前有多少支队伍已经 10 题全通？」</li>
+            <li>「总榜前 50 名的分数线是多少？目前有多少支队伍已经全通？」</li>
+            <li>「过去 6 小时有哪些算子刷新了高分或出现了榜首易主 / tbest 破纪录？」</li>
           </ul>
         </section>
       </main>

@@ -1,5 +1,19 @@
 import { describe, expect, test } from 'bun:test';
-import { computeCutoffs, diagnoseTeam, diffSnapshots, nearSweepTeams, operatorBattles, recentActivity, scoreHistogram, searchTotalRows, visibleEfficiencyOf } from '../src/shared/insights.ts';
+import {
+  compareTeams,
+  computeCutoffs,
+  diagnoseTeam,
+  diffSnapshots,
+  nearSweepTeams,
+  operatorBattles,
+  problemSpreadStats,
+  recentActivity,
+  scoreHistogram,
+  searchTotalRows,
+  simulateTeamWhatIf,
+  visibleCaseLeaders,
+  visibleEfficiencyOf,
+} from '../src/shared/insights.ts';
 import { enrichTotalWithProblems, rankProblemRows, rankTotalRows } from '../src/server/upstream.ts';
 import type { ProblemBoard, Snapshot, TotalRow } from '../src/shared/types.ts';
 
@@ -200,5 +214,84 @@ describe('ICT scoring enrichment & insights', () => {
     const eff = visibleEfficiencyOf(prev.problems[0]!.rows[0]!);
     expect(eff.visibleEffPct).toBeCloseTo(97.2, 0);
     expect(operatorBattles(prev.problems)[0]!.headroomTo100).toBe(20);
+  });
+
+  test('ignores failed testcases in visibleEfficiencyOf & visibleCaseLeaders, and fixes nearSweepTeams 0-score cells', () => {
+    const snap = makeSnapshot();
+    // Inject a 0-score CE row on ConcatD and a 0-score WA row on LayerNormV3 for Gamma (t3, passCount=1)
+    snap.problems[0]!.rows.push({
+      rank: 3,
+      teamKey: 't3',
+      displayId: 3,
+      name: 'Gamma',
+      submitter: 'dev3',
+      score: 0,
+      status: 'Compile Error',
+      submittedAt: '2026-11-25T08:50:00.000Z',
+      testcases: [{ status: 'Compile Error', time: null, ratio: null }],
+    });
+    snap.problems[1]!.rows.push({
+      rank: 3,
+      teamKey: 't3',
+      displayId: 3,
+      name: 'Gamma',
+      submitter: 'dev3',
+      score: 0,
+      status: 'Wrong Answer',
+      submittedAt: '2026-11-25T08:55:00.000Z',
+      testcases: [{ status: 'Wrong Answer', time: 3.1, ratio: null }],
+    });
+    snap.total.rows = enrichTotalWithProblems(snap.total.rows, snap.problems);
+
+    // Failed row must not get visible efficiency
+    expect(visibleEfficiencyOf(snap.problems[0]!.rows[2]!).visibleEffPct).toBeNull();
+    expect(visibleEfficiencyOf(snap.problems[1]!.rows[2]!).visibleEffPct).toBeNull();
+
+    // visibleCaseLeaders must NOT pick the 0-score WA row even though its raw time 3.1 < 3.6
+    const leaders = visibleCaseLeaders(snap.problems[1]!);
+    expect(leaders[0]!.holders.every((h) => h.teamKey !== 't3')).toBe(true);
+    expect(leaders[0]!.fastestTime).toBe(3.6);
+
+    // nearSweepTeams must list 0-score attempted problems as missing with attempted=true
+    const ns = nearSweepTeams(snap, 1);
+    expect(ns).toHaveLength(1);
+    expect(ns[0]!.missingSlugs).toHaveLength(2);
+    expect(ns[0]!.missingSlugs.every((m) => m.attempted)).toBe(true);
+
+    // recentActivity excludes 0-score rows by default, includes them when includeZero=true
+    const validOnly = recentActivity(snap, 4 * 3600_000, '', Date.parse('2026-11-25T09:00:00.000Z'));
+    expect(validOnly.some((x) => x.teamKey === 't3')).toBe(false);
+    const withZero = recentActivity(snap, 4 * 3600_000, '', Date.parse('2026-11-25T09:00:00.000Z'), true);
+    expect(withZero.some((x) => x.teamKey === 't3')).toBe(true);
+  });
+
+  test('compareTeams, simulateTeamWhatIf (with crown steal swing), and problemSpreadStats work', () => {
+    const snap = makeSnapshot();
+
+    // Compare Alpha (440) vs Beta (425)
+    const cmp = compareTeams(snap, 't1', 't2')!;
+    expect(cmp.totalDiff).toBe(15);
+    expect(cmp.weightedDiff).toBe(5);
+    expect(cmp.bonusDiff).toBe(10);
+    expect(cmp.winsA).toBe(1);
+    expect(cmp.winsB).toBe(1);
+
+    // Simulate Beta raising ConcatD from 75 to 81 (beating Alpha's 80 -> steals +30 crown from Alpha!)
+    // Beta new score: 425 + (81 - 75)*3 + 30 = 473; Alpha adjusted score: 440 - 30 = 410 -> Beta becomes #1!
+    const sim = simulateTeamWhatIf(snap, 't2', { concatd: 81 })!;
+    expect(sim.weightedDelta).toBe(18);
+    expect(sim.bonusDelta).toBe(30);
+    expect(sim.newScore).toBe(473);
+    expect(sim.oldRank).toBe(2);
+    expect(sim.newRank).toBe(1);
+    expect(sim.rankGain).toBe(1);
+    expect(sim.stolenCrowns).toHaveLength(1);
+    expect(sim.stolenCrowns[0]!.fromTeamKey).toBe('t1');
+
+    // problemSpreadStats
+    const spreads = problemSpreadStats(snap.problems);
+    expect(spreads).toHaveLength(2);
+    expect(spreads[0]!.leaderScore).toBe(80);
+    expect(spreads[0]!.subsPerPass).toBe(6.3);
   });
 });

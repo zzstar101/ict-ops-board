@@ -1,24 +1,56 @@
-import { useMemo, useState } from 'react';
-import { fmtInt, fmtRatio, fmtScore, fmtTime } from '../../shared/format.ts';
-import { diagnoseTeam } from '../../shared/insights.ts';
+import { Fragment, useEffect, useMemo, useState } from 'react';
+import { fmtInt, fmtRatio, fmtScore, fmtTime, fmtUs } from '../../shared/format.ts';
+import {
+  compareTeams,
+  diagnoseTeam,
+  isPassTestcase,
+  searchTotalRows,
+  simulateTeamWhatIf,
+} from '../../shared/insights.ts';
 import type { Snapshot } from '../../shared/types.ts';
 import { useStars } from '../lib/stars.ts';
+import type { TeamPanel } from '../router.tsx';
+import { shortStatusLabel } from './ProblemBoardView.tsx';
 import { CrownPill, cx, DifficultyBadge, RankMark, StarButton } from './ui.tsx';
 
 export function TeamDialog({
   snap,
   teamKey,
+  vsKey,
+  panel,
+  onPanelChange,
+  onVsChange,
+  onOpenTeam,
   onClose,
   onPickProblem,
 }: {
   snap: Snapshot;
   teamKey: string;
+  vsKey?: string;
+  panel: TeamPanel;
+  onPanelChange: (panel: TeamPanel) => void;
+  onVsChange: (vsKey: string | undefined) => void;
+  onOpenTeam: (teamKey: string) => void;
   onClose: () => void;
   onPickProblem: (slug: string) => void;
 }) {
   const [sortBy, setSortBy] = useState<'roi' | 'name'>('roi');
-  const { isStarred, toggle } = useStars();
+  const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [overrides, setOverrides] = useState<Record<string, number>>({});
+  const [pkQuery, setPkQuery] = useState('');
+  const [pkSort, setPkSort] = useState<'diff' | 'name'>('diff');
+  const [pkExpanded, setPkExpanded] = useState<string | null>(null);
+
+  const { keys: starKeys, isStarred, toggle } = useStars();
   const diag = useMemo(() => diagnoseTeam(snap, teamKey), [snap, teamKey]);
+
+  // 切换主队时重置沙盘模拟输入
+  useEffect(() => {
+    setOverrides({});
+    setExpandedSlug(null);
+    setPkExpanded(null);
+  }, [teamKey]);
 
   const openRef = (el: HTMLDialogElement | null) => {
     if (el && !el.open) {
@@ -26,6 +58,20 @@ export function TeamDialog({
       el.querySelector<HTMLElement>('[data-autofocus]')?.focus();
     }
   };
+
+  const { total, nextTier, syncDelta } = diag;
+  const probCount = snap.problems.length;
+
+  // 统计队内成员分工（按有效提交题数倒序）
+  const contributors = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of diag.items) {
+      const sub = item.submitter?.trim();
+      if (!sub || sub === '—') continue;
+      counts.set(sub, (counts.get(sub) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [diag.items]);
 
   const rows = useMemo(() => {
     const list = [...diag.items];
@@ -35,8 +81,107 @@ export function TeamDialog({
     return list;
   }, [diag.items, sortBy]);
 
-  const { total, nextTier, syncDelta } = diag;
   const totalBonusPotential = rows.reduce((s, r) => s + r.maxTotalGain, 0);
+
+  // What-if 提分沙盘结果
+  const sim = useMemo(() => simulateTeamWhatIf(snap, teamKey, overrides), [snap, teamKey, overrides]);
+  const hasSimChanges = Object.keys(overrides).length > 0;
+
+  // PK 默认对手推荐：优先 URL 指定的 vsKey → 另一支已关注队 → 上一名 → #1 榜首
+  const effectiveVsKey = useMemo(() => {
+    if (vsKey && vsKey !== teamKey && snap.total.rows.some((r) => r.teamKey === vsKey)) return vsKey;
+    const otherStar = starKeys.find((k) => k !== teamKey && snap.total.rows.some((r) => r.teamKey === k));
+    if (otherStar) return otherStar;
+    if (total) {
+      const idx = snap.total.rows.findIndex((r) => r.teamKey === total.teamKey);
+      if (idx > 0) return snap.total.rows[idx - 1]!.teamKey;
+      if (snap.total.rows[1]) return snap.total.rows[1]!.teamKey;
+    }
+    return snap.total.rows.find((r) => r.teamKey !== teamKey)?.teamKey;
+  }, [vsKey, teamKey, starKeys, total, snap.total.rows]);
+
+  const comparison = useMemo(
+    () => (effectiveVsKey ? compareTeams(snap, teamKey, effectiveVsKey) : null),
+    [snap, teamKey, effectiveVsKey],
+  );
+
+  const pkItems = useMemo(() => {
+    if (!comparison) return [];
+    const list = [...comparison.items];
+    if (pkSort === 'diff') {
+      list.sort((a, b) => Math.abs(b.netDiff) - Math.abs(a.netDiff) || b.difficulty - a.difficulty);
+    }
+    return list;
+  }, [comparison, pkSort]);
+
+  const pkCandidates = useMemo(() => {
+    const q = pkQuery.trim();
+    if (!q) return [];
+    return searchTotalRows(snap.total.rows, q)
+      .filter((r) => r.teamKey !== teamKey)
+      .slice(0, 6);
+  }, [snap.total.rows, pkQuery, teamKey]);
+
+  const quickRivals = useMemo(() => {
+    if (!total) return [];
+    const list: { label: string; teamKey: string; name: string; rank: number }[] = [];
+    const seen = new Set<string>([total.teamKey]);
+    const push = (label: string, r: (typeof snap.total.rows)[number] | undefined) => {
+      if (!r || seen.has(r.teamKey)) return;
+      seen.add(r.teamKey);
+      list.push({ label, teamKey: r.teamKey, name: r.name, rank: r.rank });
+    };
+    const idx = snap.total.rows.findIndex((r) => r.teamKey === total.teamKey);
+    if (idx > 0) push(`上一名 #${snap.total.rows[idx - 1]!.rank}`, snap.total.rows[idx - 1]);
+    if (nextTier) push(`下一档 #${nextTier.targetRank}`, snap.total.rows[nextTier.targetRank - 1]);
+    push('榜首 #1', snap.total.rows[0]);
+    for (const k of starKeys) {
+      if (list.length >= 6) break;
+      const r = snap.total.rows.find((x) => x.teamKey === k);
+      if (r) push(`★ #${r.rank}`, r);
+    }
+    return list;
+  }, [total, snap.total.rows, nextTier, starKeys]);
+
+  const copyShareUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1800);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const setSimScore = (slug: string, rawVal: number, oldScore: number) => {
+    const val = Math.max(0, Math.min(100, Math.round(rawVal * 100) / 100));
+    setOverrides((prev) => {
+      const next = { ...prev };
+      if (Math.abs(val - oldScore) < 0.005) delete next[slug];
+      else next[slug] = val;
+      return next;
+    });
+  };
+
+  const applyPresetFillMissing = () => {
+    const next: Record<string, number> = {};
+    for (const item of diag.items) {
+      if ((item.teamScore ?? 0) <= 0) next[item.slug] = 70;
+    }
+    setOverrides(next);
+  };
+
+  const applyPresetTop10 = () => {
+    const next: Record<string, number> = {};
+    for (const pb of snap.problems) {
+      const top10 = pb.rows[9]?.score;
+      const cur = diag.items.find((x) => x.slug === pb.meta.slug)?.teamScore ?? 0;
+      if (top10 != null && top10 > cur) next[pb.meta.slug] = Math.round(top10 * 100) / 100;
+    }
+    setOverrides(next);
+  };
+
+  const pbMap = useMemo(() => new Map(snap.problems.map((p) => [p.meta.slug, p])), [snap.problems]);
 
   return (
     <dialog
@@ -44,8 +189,8 @@ export function TeamDialog({
       closedby="any"
       onClose={onClose}
       onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}
-      className="m-auto max-h-[min(92dvh,880px)] w-[min(920px,calc(100vw-1.5rem))] rounded-xl border border-[var(--rule-strong)] bg-[var(--surface)] p-0 text-[var(--ink)] shadow-2xl"
-      aria-label={total ? `${total.name} 10 题诊断` : '队伍详情'}
+      className="m-auto max-h-[min(92dvh,900px)] w-[min(960px,calc(100vw-1.5rem))] rounded-xl border border-[var(--rule-strong)] bg-[var(--surface)] p-0 text-[var(--ink)] shadow-2xl"
+      aria-label={total ? `${total.name} 全题诊断` : '队伍详情'}
     >
       {!total ? (
         <div className="p-8 text-center text-sm text-[var(--ink-2)]">
@@ -59,182 +204,810 @@ export function TeamDialog({
       ) : (
         <div className="flex max-h-[inherit] flex-col">
           {/* Header */}
-          <header className="flex items-start justify-between gap-3 border-b border-[var(--rule)] px-5 py-4">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <RankMark rank={total.rank} />
-                <h2 className="truncate text-lg font-semibold tracking-tight text-[var(--ink)]">{total.name}</h2>
-                <StarButton on={isStarred(total.teamKey)} onClick={() => toggle(total.teamKey)} label={total.name} />
-                <CrownPill bonus={total.leaderBonus} count={total.leaderCount} />
+          <header className="border-b border-[var(--rule)] px-5 pt-4 pb-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <RankMark rank={total.rank} />
+                  <h2 className="truncate text-lg font-semibold tracking-tight text-[var(--ink)]">{total.name}</h2>
+                  <StarButton on={isStarred(total.teamKey)} onClick={() => toggle(total.teamKey)} label={total.name} />
+                  <CrownPill bonus={total.leaderBonus} count={total.leaderCount} />
+                </div>
+                <div className="num mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--ink-3)]">
+                  <span>{total.displayId != null ? `Team ID ${total.displayId}` : total.teamId}</span>
+                  <span>· 累计提交 {fmtInt(total.submissionCount)} 次</span>
+                  <span>
+                    · 已通过 {total.passCount} / {probCount} 题
+                    {total.attemptCount > total.passCount ? `（已尝 ${total.attemptCount}）` : ''}
+                  </span>
+                </div>
+                {contributors.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-[var(--ink-3)]">成员分工：</span>
+                    {contributors.map(([name, cnt]) => (
+                      <span
+                        key={name}
+                        className="num rounded border border-[var(--rule)] bg-[var(--paper)] px-1.5 py-0.5 text-[var(--ink-2)]"
+                      >
+                        {name} ({cnt}题)
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
-              <div className="num mt-1 text-xs text-[var(--ink-3)]">
-                {total.displayId != null ? `Team ID ${total.displayId}` : total.teamId} · 累计提交 {fmtInt(total.submissionCount)} 次 · 已通过 {total.passCount} / {snap.problems.length} 题
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={copyShareUrl}
+                  className="editorial-btn px-2.5 py-1 text-xs"
+                  title="复制当前队伍视图链接，方便直接发给队友"
+                >
+                  {copiedLink ? '已复制链接' : '分享'}
+                </button>
+                <form method="dialog" className="contents">
+                  <button data-autofocus className="editorial-btn px-2.5 py-1 text-xs" aria-label="关闭">
+                    ✕
+                  </button>
+                </form>
               </div>
             </div>
-            <form method="dialog" className="contents">
-              <button data-autofocus className="editorial-btn px-2.5 py-1 text-xs" aria-label="关闭">
-                ✕
-              </button>
-            </form>
+
+            {/* Sub-tabs */}
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ['diag', `${probCount} 题提分诊断`],
+                  ['sim', '提分沙盘 (What-if)'],
+                  ['pk', '队伍横向 PK'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={panel === id}
+                  onClick={() => onPanelChange(id)}
+                  className="editorial-btn px-3 py-1 text-xs"
+                >
+                  {label}
+                  {id === 'sim' && hasSimChanges && (
+                    <span className="num ml-1 rounded bg-[var(--signal)] px-1 text-[10px] text-white">
+                      {Object.keys(overrides).length}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
           </header>
 
           {/* Body */}
           <div className="overflow-y-auto px-5 py-4">
-            {/* KPI strip */}
-            <div className="grid grid-cols-2 gap-3 border-b border-[var(--rule)] pb-4 sm:grid-cols-4">
-              <div>
-                <div className="text-[11px] text-[var(--ink-3)]">官方总分</div>
-                <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">{fmtScore(total.score)}</div>
-                <div className="num text-[11px] text-[var(--ink-3)]">
-                  加权 {fmtScore(total.weightedScore)} + 榜首 {total.leaderBonus}
-                  {Math.abs(syncDelta) >= 0.05 && (
-                    <span className="ml-1 text-[var(--gold)]" title="抓取总榜与 10 题期间恰逢 tbest 动态重算产生的瞬时差">
-                      (同步差 {syncDelta > 0 ? '+' : ''}{fmtScore(syncDelta)})
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-[var(--ink-3)]">下一档差距</div>
-                <div className="num mt-0.5 text-xl font-semibold text-[var(--signal)]">
-                  {nextTier ? `差 ${fmtScore(nextTier.gap)}` : total.rank === 1 ? '当前第 1' : '—'}
-                </div>
-                <div className="num text-[11px] text-[var(--ink-3)]">
-                  {nextTier ? `追平 #${nextTier.targetRank} (${fmtScore(nextTier.targetScore)})` : '已居榜首'}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-[var(--ink-3)]">单题榜首数</div>
-                <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">
-                  {total.leaderCount} <span className="text-xs font-normal text-[var(--ink-3)]">/ {snap.problems.length}</span>
-                </div>
-                <div className="num text-[11px] text-[var(--ink-3)]">榜首加分 +{total.leaderBonus}</div>
-              </div>
-              <div>
-                <div className="text-[11px] text-[var(--ink-3)]">全题追平榜首空间</div>
-                <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">+{fmtScore(totalBonusPotential)}</div>
-                <div className="text-[11px] text-[var(--ink-3)]">含反超榜首奖励</div>
-              </div>
-            </div>
-
-            {/* Table Header */}
-            <div className="mt-4 mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-2)]">10 道算子逐题提分诊断</h3>
-              <div className="inline-flex rounded-md border border-[var(--rule)] bg-[var(--surface-muted)] p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setSortBy('roi')}
-                  className={cx(
-                    'cursor-pointer rounded px-2 py-0.5 font-medium',
-                    sortBy === 'roi' ? 'bg-[var(--surface)] text-[var(--ink)]' : 'text-[var(--ink-2)]',
-                  )}
-                >
-                  按提分空间
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSortBy('name')}
-                  className={cx(
-                    'cursor-pointer rounded px-2 py-0.5 font-medium',
-                    sortBy === 'name' ? 'bg-[var(--surface)] text-[var(--ink)]' : 'text-[var(--ink-2)]',
-                  )}
-                >
-                  按题名顺序
-                </button>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[700px] border-collapse text-left text-[12.5px]">
-                <thead>
-                  <tr className="border-b border-[var(--rule)] text-[11px] font-medium text-[var(--ink-3)]">
-                    <th className="py-2 pr-2">算子题</th>
-                    <th className="py-2 px-2">权重</th>
-                    <th className="py-2 px-2">单题名次</th>
-                    <th className="py-2 px-2 text-right">单题分 / 榜首分</th>
-                    <th className="py-2 px-2 text-right">加权贡献</th>
-                    <th className="py-2 px-2 text-right">追平榜首增量</th>
-                    <th className="py-2 px-2 text-right" title="公开 5 用例均效率 avg(100×tbest/t) 与隐藏偏差">公开效率 / 偏差</th>
-                    <th className="py-2 pl-2 text-right">更新时间</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((item) => (
-                    <tr key={item.slug} className="border-b border-[var(--rule)] last:border-b-0 hover:bg-[var(--surface-hover)]">
-                      <td className="py-2 pr-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onPickProblem(item.slug);
-                          }}
-                          className="cursor-pointer font-medium text-[var(--ink)] hover:text-[var(--signal)] hover:underline"
-                        >
-                          {item.title}
-                        </button>
-                      </td>
-                      <td className="py-2 px-2">
-                        <DifficultyBadge difficulty={item.difficulty} compact />
-                      </td>
-                      <td className="py-2 px-2">
-                        {item.teamRank != null ? (
-                          <span className={cx('num text-xs', item.isLeader ? 'font-bold text-[var(--signal)]' : 'text-[var(--ink-2)]')}>
-                            #{item.teamRank} {item.isLeader ? '👑' : ''}
-                          </span>
-                        ) : (
-                          <span className="text-xs text-[var(--ink-3)]">未上榜</span>
-                        )}
-                      </td>
-                      <td className="num py-2 px-2 text-right">
-                        <span className={item.teamScore != null ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-3)]'}>
-                          {fmtScore(item.teamScore)}
+            {/* ==================== TAB 1: DIAGNOSIS ==================== */}
+            {panel === 'diag' && (
+              <>
+                <div className="grid grid-cols-2 gap-3 border-b border-[var(--rule)] pb-4 sm:grid-cols-4">
+                  <div>
+                    <div className="text-[11px] text-[var(--ink-3)]">官方总分</div>
+                    <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">{fmtScore(total.score)}</div>
+                    <div className="num text-[11px] text-[var(--ink-3)]">
+                      加权 {fmtScore(total.weightedScore)} + 榜首 {total.leaderBonus}
+                      {Math.abs(syncDelta) >= 0.05 && (
+                        <span className="ml-1 text-[var(--gold)]" title="抓取总榜与单题期间恰逢 tbest 动态重算产生的瞬时差">
+                          (同步差 {syncDelta > 0 ? '+' : ''}
+                          {fmtScore(syncDelta)})
                         </span>
-                        <span className="text-[11px] text-[var(--ink-3)]"> / {fmtScore(item.leaderScore)}</span>
-                      </td>
-                      <td className="num py-2 px-2 text-right text-[var(--ink-2)]">
-                        {fmtScore(item.weightedScore)}
-                        {item.isLeader && <span className="ml-1 text-[10.5px] text-[var(--gold)]">+{item.crownBonus}</span>}
-                      </td>
-                      <td className="num py-2 px-2 text-right">
-                        {item.isLeader ? (
-                          <span className="text-[11px] font-medium text-[var(--pass)]">已是榜首</span>
-                        ) : (
-                          <span className="font-semibold text-[var(--signal)]">+{fmtScore(item.maxTotalGain)}</span>
-                        )}
-                      </td>
-                      <td className="num py-2 px-2 text-right text-xs">
-                        {item.visibleEffPct != null ? (
-                          <div>
-                            <span className="text-[var(--ink)]">{item.visibleEffPct.toFixed(1)}%</span>
-                            <span
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-[var(--ink-3)]">下一档差距</div>
+                    <div className="num mt-0.5 text-xl font-semibold text-[var(--signal)]">
+                      {nextTier ? `差 ${fmtScore(nextTier.gap)}` : total.rank === 1 ? '当前第 1' : '—'}
+                    </div>
+                    <div className="num text-[11px] text-[var(--ink-3)]">
+                      {nextTier ? `追平 #${nextTier.targetRank} (${fmtScore(nextTier.targetScore)})` : '已居榜首'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-[var(--ink-3)]">单题榜首数</div>
+                    <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">
+                      {total.leaderCount} <span className="text-xs font-normal text-[var(--ink-3)]">/ {probCount}</span>
+                    </div>
+                    <div className="num text-[11px] text-[var(--ink-3)]">榜首加分 +{total.leaderBonus}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-[var(--ink-3)]">全题追平榜首空间</div>
+                    <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">+{fmtScore(totalBonusPotential)}</div>
+                    <div className="text-[11px] text-[var(--ink-3)]">含反超榜首奖励</div>
+                  </div>
+                </div>
+
+                <div className="mt-4 mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-2)]">
+                      {probCount} 道算子逐题提分诊断
+                    </h3>
+                    <span className="text-[11px] text-[var(--ink-3)]">· 点击行可展开 5 个公开用例耗时</span>
+                  </div>
+                  <div className="inline-flex rounded-md border border-[var(--rule)] bg-[var(--surface-muted)] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setSortBy('roi')}
+                      className={cx(
+                        'cursor-pointer rounded px-2 py-0.5 font-medium',
+                        sortBy === 'roi' ? 'bg-[var(--surface)] text-[var(--ink)]' : 'text-[var(--ink-2)]',
+                      )}
+                    >
+                      按提分空间
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSortBy('name')}
+                      className={cx(
+                        'cursor-pointer rounded px-2 py-0.5 font-medium',
+                        sortBy === 'name' ? 'bg-[var(--surface)] text-[var(--ink)]' : 'text-[var(--ink-2)]',
+                      )}
+                    >
+                      按题名顺序
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[740px] border-collapse text-left text-[12.5px]">
+                    <thead>
+                      <tr className="border-b border-[var(--rule)] text-[11px] font-medium text-[var(--ink-3)]">
+                        <th className="py-2 pr-2">算子题 / 提交者</th>
+                        <th className="py-2 px-2">权重</th>
+                        <th className="py-2 px-2">单题名次</th>
+                        <th className="py-2 px-2 text-right">单题分 / 榜首分</th>
+                        <th className="py-2 px-2 text-right">加权贡献</th>
+                        <th className="py-2 px-2 text-right">追平榜首增量</th>
+                        <th className="py-2 px-2 text-right" title="公开 5 用例均效率 avg(100×tbest/t) 与隐藏偏差">
+                          公开效率 / 偏差
+                        </th>
+                        <th className="py-2 pl-2 text-right">更新时间</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((item) => {
+                        const expanded = expandedSlug === item.slug;
+                        const canExpand = item.visibleTestcases.length > 0 && item.testcases.length > 0;
+                        return (
+                          <Fragment key={item.slug}>
+                            <tr
+                              onClick={() => canExpand && setExpandedSlug((cur) => (cur === item.slug ? null : item.slug))}
                               className={cx(
-                                'ml-1 text-[10.5px]',
-                                item.hiddenDelta != null && item.hiddenDelta >= -8
-                                  ? 'text-[var(--pass)]'
-                                  : item.hiddenDelta != null && item.hiddenDelta <= -18
-                                    ? 'text-[var(--signal)]/85'
-                                    : 'text-[var(--ink-3)]',
+                                'border-b border-[var(--rule)] last:border-b-0 hover:bg-[var(--surface-hover)]',
+                                canExpand && 'cursor-pointer',
+                                expanded && 'bg-[var(--surface-hover)]',
                               )}
                             >
-                              ({item.hiddenDelta != null ? `${item.hiddenDelta > 0 ? '+' : ''}${item.hiddenDelta.toFixed(1)}` : fmtRatio(item.avgTestcaseRatio)})
-                            </span>
-                          </div>
-                        ) : (
-                          <span className="text-[var(--ink-3)]">—</span>
-                        )}
-                      </td>
-                      <td className="num py-2 pl-2 text-right text-[11.5px] text-[var(--ink-3)]">
-                        {fmtTime(item.submittedAt)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                              <td className="py-2 pr-2">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="num w-3 text-[10px] text-[var(--ink-3)]">
+                                    {canExpand ? (expanded ? '▾' : '▸') : ''}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onClose();
+                                      onPickProblem(item.slug);
+                                    }}
+                                    className="cursor-pointer font-medium text-[var(--ink)] hover:text-[var(--signal)] hover:underline"
+                                  >
+                                    {item.title}
+                                  </button>
+                                  {item.status && (
+                                    <span className="num rounded border border-[var(--rule-strong)] bg-[var(--surface-muted)] px-1 text-[10px] text-[var(--ink-2)]">
+                                      {shortStatusLabel(item.status)}
+                                    </span>
+                                  )}
+                                </div>
+                                {item.submitter && item.submitter !== '—' && (
+                                  <div className="pl-4.5 text-[10.5px] text-[var(--ink-3)]">by {item.submitter}</div>
+                                )}
+                              </td>
+                              <td className="py-2 px-2">
+                                <DifficultyBadge difficulty={item.difficulty} compact />
+                              </td>
+                              <td className="py-2 px-2">
+                                {item.teamRank != null ? (
+                                  <span
+                                    className={cx(
+                                      'num text-xs',
+                                      item.isLeader ? 'font-bold text-[var(--signal)]' : 'text-[var(--ink-2)]',
+                                    )}
+                                  >
+                                    #{item.teamRank} {item.isLeader ? '👑' : ''}
+                                  </span>
+                                ) : (
+                                  <span className="text-xs text-[var(--ink-3)]">未上榜</span>
+                                )}
+                              </td>
+                              <td className="num py-2 px-2 text-right">
+                                <span
+                                  className={
+                                    item.teamScore != null && item.teamScore > 0
+                                      ? 'font-semibold text-[var(--ink)]'
+                                      : 'text-[var(--ink-3)]'
+                                  }
+                                >
+                                  {fmtScore(item.teamScore)}
+                                </span>
+                                <span className="text-[11px] text-[var(--ink-3)]"> / {fmtScore(item.leaderScore)}</span>
+                              </td>
+                              <td className="num py-2 px-2 text-right text-[var(--ink-2)]">
+                                {fmtScore(item.weightedScore)}
+                                {item.isLeader && <span className="ml-1 text-[10.5px] text-[var(--gold)]">+{item.crownBonus}</span>}
+                              </td>
+                              <td className="num py-2 px-2 text-right">
+                                {item.isLeader ? (
+                                  <span className="text-[11px] font-medium text-[var(--pass)]">已是榜首</span>
+                                ) : (
+                                  <span className="font-semibold text-[var(--signal)]">+{fmtScore(item.maxTotalGain)}</span>
+                                )}
+                              </td>
+                              <td className="num py-2 px-2 text-right text-xs">
+                                {item.visibleEffPct != null ? (
+                                  <div>
+                                    <span className="text-[var(--ink)]">{item.visibleEffPct.toFixed(1)}%</span>
+                                    <span
+                                      className={cx(
+                                        'ml-1 text-[10.5px]',
+                                        item.hiddenDelta != null && item.hiddenDelta >= -8
+                                          ? 'text-[var(--pass)]'
+                                          : item.hiddenDelta != null && item.hiddenDelta <= -18
+                                            ? 'text-[var(--signal)]/85'
+                                            : 'text-[var(--ink-3)]',
+                                      )}
+                                    >
+                                      (
+                                      {item.hiddenDelta != null
+                                        ? `${item.hiddenDelta > 0 ? '+' : ''}${item.hiddenDelta.toFixed(1)}`
+                                        : fmtRatio(item.avgTestcaseRatio)}
+                                      )
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <span className="text-[var(--ink-3)]">—</span>
+                                )}
+                              </td>
+                              <td className="num py-2 pl-2 text-right text-[11.5px] text-[var(--ink-3)]">
+                                {fmtTime(item.submittedAt)}
+                              </td>
+                            </tr>
+                            {expanded && canExpand && (
+                              <tr className="border-b border-[var(--rule)] bg-[var(--paper)]">
+                                <td colSpan={8} className="px-4 py-2.5">
+                                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                                    {item.visibleTestcases.map((tc, i) => {
+                                      const m = item.testcases[i];
+                                      const pass = isPassTestcase(m);
+                                      const nearBest = pass && m?.ratio != null && m.ratio <= 1.05;
+                                      return (
+                                        <div
+                                          key={tc.id}
+                                          className="num rounded border border-[var(--rule)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px]"
+                                        >
+                                          <div className="flex items-center justify-between text-[var(--ink-3)]">
+                                            <span>Case {tc.index}</span>
+                                            <span>best {fmtUs(tc.tbest)}</span>
+                                          </div>
+                                          <div className="mt-0.5 flex items-baseline justify-between">
+                                            <span className="font-semibold text-[var(--ink)]">
+                                              {pass ? fmtUs(m?.time) : shortStatusLabel(m?.status)}
+                                            </span>
+                                            <span
+                                              className={
+                                                nearBest
+                                                  ? 'font-semibold text-[var(--pass)]'
+                                                  : pass && m?.ratio != null && m.ratio >= 2
+                                                    ? 'text-[var(--signal)]'
+                                                    : 'text-[var(--ink-3)]'
+                                              }
+                                            >
+                                              {pass ? fmtRatio(m?.ratio) : '—'}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
 
-            <p className="mt-3 text-[11px] leading-relaxed text-[var(--ink-3)]">
-              「追平榜首增量」= (该题榜首分 − 本队当前分) × 难度系数 + 榜首奖励(10 × 难度)。因每道题按 50 个用例的全场最优 <span className="num">tbest</span> 动态重算，若优化出更快的 <span className="num">tbest</span> 不仅本队涨分，还会同步压低同题对手分（双向收益）。
-            </p>
+                <p className="mt-3 text-[11px] leading-relaxed text-[var(--ink-3)]">
+                  「追平榜首增量」= (该题榜首分 − 本队当前分) × 难度系数 + 榜首奖励(10 × 难度)。因每道题按 50 个用例的全场最优{' '}
+                  <span className="num">tbest</span> 动态重算，若优化出更快的 <span className="num">tbest</span> 不仅本队涨分，还会同步压低同题对手分（双向收益）。
+                </p>
+              </>
+            )}
+
+            {/* ==================== TAB 2: WHAT-IF SIMULATOR ==================== */}
+            {panel === 'sim' && sim && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3 rounded-lg border border-[var(--rule)] bg-[var(--paper)] p-3.5 sm:grid-cols-4">
+                  <div>
+                    <div className="text-[11px] text-[var(--ink-3)]">模拟总分</div>
+                    <div className="num mt-0.5 flex items-baseline gap-1.5 text-xl font-semibold text-[var(--ink)]">
+                      <span>{fmtScore(sim.newScore)}</span>
+                      {Math.abs(sim.totalDelta) >= 0.01 && (
+                        <span className={cx('text-xs font-semibold', sim.totalDelta > 0 ? 'text-[var(--pass)]' : 'text-[var(--signal)]')}>
+                          {sim.totalDelta > 0 ? `+${fmtScore(sim.totalDelta)}` : fmtScore(sim.totalDelta)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="num text-[11px] text-[var(--ink-3)]">原总分 {fmtScore(sim.oldScore)}</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-[var(--ink-3)]">预计总榜名次</div>
+                    <div className="num mt-0.5 flex items-baseline gap-1.5 text-xl font-semibold text-[var(--signal)]">
+                      <span>#{sim.newRank}</span>
+                      {sim.rankGain !== 0 && (
+                        <span className={cx('text-xs font-semibold', sim.rankGain > 0 ? 'text-[var(--pass)]' : 'text-[var(--signal)]')}>
+                          {sim.rankGain > 0 ? `↑${sim.rankGain}` : `↓${Math.abs(sim.rankGain)}`}
+                        </span>
+                      )}
+                    </div>
+                    <div className="num text-[11px] text-[var(--ink-3)]">当前第 #{sim.oldRank} 名</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-[var(--ink-3)]">加权基础增量</div>
+                    <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">
+                      {sim.weightedDelta >= 0 ? `+${fmtScore(sim.weightedDelta)}` : fmtScore(sim.weightedDelta)}
+                    </div>
+                    <div className="num text-[11px] text-[var(--ink-3)]">纯算子得分贡献</div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-[var(--ink-3)]">榜首奖励变动</div>
+                    <div className="num mt-0.5 text-xl font-semibold text-[var(--gold)]">
+                      {sim.bonusDelta >= 0 ? `+${sim.bonusDelta}` : sim.bonusDelta}
+                    </div>
+                    <div className="text-[11px] text-[var(--ink-3)]">
+                      {sim.stolenCrowns.length > 0 ? `抢下 ${sim.stolenCrowns.length} 题榜首` : '反超 #1 时自动触发'}
+                    </div>
+                  </div>
+                </div>
+
+                {sim.stolenCrowns.length > 0 && (
+                  <div className="rounded-lg border border-[var(--gold-border)] bg-[var(--gold-soft)] px-3.5 py-2 text-xs text-[var(--gold)]">
+                    双向收益生效：模拟反超后已从{' '}
+                    {sim.stolenCrowns.map((c, i) => (
+                      <span key={c.slug} className="num font-semibold">
+                        {i > 0 ? '、' : ''}
+                        {c.fromTeamName}（{c.title} −{c.bonus}）
+                      </span>
+                    ))}{' '}
+                    夺走榜首奖励，对手总分同步扣减。
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button type="button" onClick={applyPresetFillMissing} className="editorial-btn px-2.5 py-1 text-xs">
+                      补齐未过题至 70 分
+                    </button>
+                    <button type="button" onClick={applyPresetTop10} className="editorial-btn px-2.5 py-1 text-xs">
+                      弱项追平 Top 10
+                    </button>
+                  </div>
+                  {hasSimChanges && (
+                    <button
+                      type="button"
+                      onClick={() => setOverrides({})}
+                      className="cursor-pointer text-xs text-[var(--signal)] hover:underline"
+                    >
+                      重置全部模拟值
+                    </button>
+                  )}
+                </div>
+
+                <div className="divide-y divide-[var(--rule)] rounded-lg border border-[var(--rule)]">
+                  {diag.items.map((item) => {
+                    const simRow = sim.perProblem.find((p) => p.slug === item.slug)!;
+                    const pb = pbMap.get(item.slug);
+                    const top10Score = pb?.rows[9]?.score ?? null;
+                    const beatFirstScore = item.leaderScore != null ? Math.min(100, Math.round((item.leaderScore + 0.05) * 100) / 100) : 100;
+                    const changed = Math.abs(simRow.newScore - simRow.oldScore) >= 0.01;
+                    return (
+                      <div
+                        key={item.slug}
+                        className={cx(
+                          'flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between',
+                          changed && 'bg-[var(--signal-surface)]/70',
+                        )}
+                      >
+                        <div className="min-w-0 sm:w-52">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-[13px] font-medium text-[var(--ink)]">{item.title}</span>
+                            <DifficultyBadge difficulty={item.difficulty} compact />
+                            {simRow.gainsCrown && (
+                              <span className="num rounded bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--gold)]">
+                                👑 +{item.crownBonus}
+                              </span>
+                            )}
+                          </div>
+                          <div className="num mt-0.5 text-[11px] text-[var(--ink-3)]">
+                            当前 {fmtScore(simRow.oldScore)} · #1 {fmtScore(item.leaderScore)}
+                            {top10Score != null ? ` · T10 ${fmtScore(top10Score)}` : ''}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-1 items-center gap-2.5">
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={0.5}
+                            value={simRow.newScore}
+                            onChange={(e) => setSimScore(item.slug, Number(e.target.value), simRow.oldScore)}
+                            aria-label={`${item.title} 模拟得分`}
+                            className="h-1.5 flex-1 cursor-pointer accent-[var(--signal)]"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={0.5}
+                            value={simRow.newScore}
+                            onChange={(e) => setSimScore(item.slug, Number(e.target.value) || 0, simRow.oldScore)}
+                            className="editorial-input num w-18 px-2 py-1 text-right text-xs"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 sm:w-52 sm:justify-end">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setSimScore(item.slug, Math.min(100, simRow.newScore + 5), simRow.oldScore)}
+                              className="editorial-btn num px-1.5 py-0.5 text-[10.5px]"
+                            >
+                              +5
+                            </button>
+                            {top10Score != null && simRow.oldScore < top10Score && (
+                              <button
+                                type="button"
+                                onClick={() => setSimScore(item.slug, top10Score, simRow.oldScore)}
+                                className="editorial-btn num px-1.5 py-0.5 text-[10.5px]"
+                              >
+                                T10
+                              </button>
+                            )}
+                            {!item.isLeader && item.leaderScore != null && (
+                              <button
+                                type="button"
+                                onClick={() => setSimScore(item.slug, beatFirstScore, simRow.oldScore)}
+                                className="editorial-btn num px-1.5 py-0.5 text-[10.5px]"
+                                title={`模拟得分 ${beatFirstScore} 反超当前第 1`}
+                              >
+                                夺#1
+                              </button>
+                            )}
+                          </div>
+                          <span
+                            className={cx(
+                              'num w-16 text-right text-xs font-semibold',
+                              simRow.totalDelta > 0
+                                ? 'text-[var(--pass)]'
+                                : simRow.totalDelta < 0
+                                  ? 'text-[var(--signal)]'
+                                  : 'text-[var(--ink-3)]',
+                            )}
+                          >
+                            {simRow.totalDelta > 0
+                              ? `+${fmtScore(simRow.totalDelta)}`
+                              : simRow.totalDelta < 0
+                                ? fmtScore(simRow.totalDelta)
+                                : '—'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* ==================== TAB 3: HEAD-TO-HEAD PK ==================== */}
+            {panel === 'pk' && (
+              <div className="space-y-4">
+                {/* Rival Selector */}
+                <div className="space-y-2 rounded-lg border border-[var(--rule)] bg-[var(--paper)] p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-[var(--ink-2)]">选择对比对手：</span>
+                    <div className="relative flex-1 min-w-[200px]">
+                      <input
+                        type="text"
+                        value={pkQuery}
+                        onChange={(e) => setPkQuery(e.target.value)}
+                        placeholder="输入对手队名或 ID 搜索切换…"
+                        className="editorial-input w-full py-1 text-xs"
+                      />
+                      {pkCandidates.length > 0 && (
+                        <div className="absolute top-full right-0 left-0 z-20 mt-1 divide-y divide-[var(--rule)] rounded-lg border border-[var(--rule-strong)] bg-[var(--surface)] shadow-lg">
+                          {pkCandidates.map((cand) => (
+                            <button
+                              key={cand.teamKey}
+                              type="button"
+                              onClick={() => {
+                                onVsChange(cand.teamKey);
+                                setPkQuery('');
+                              }}
+                              className="flex w-full cursor-pointer items-center justify-between px-3 py-2 text-left text-xs hover:bg-[var(--surface-hover)]"
+                            >
+                              <span>
+                                <span className="num mr-1.5 font-semibold text-[var(--signal)]">#{cand.rank}</span>
+                                <span className="font-medium text-[var(--ink)]">{cand.name}</span>
+                              </span>
+                              <span className="num text-[var(--ink-2)]">{fmtScore(cand.score)}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    {comparison && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenTeam(comparison.teamB.teamKey);
+                          onVsChange(comparison.teamA.teamKey);
+                        }}
+                        className="editorial-btn px-2.5 py-1 text-xs"
+                        title="互换主队与对手视角"
+                      >
+                        ⇄ 互换
+                      </button>
+                    )}
+                  </div>
+                  {quickRivals.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-[var(--ink-3)]">快捷选择：</span>
+                      {quickRivals.map((r) => (
+                        <button
+                          key={r.teamKey}
+                          type="button"
+                          aria-pressed={effectiveVsKey === r.teamKey}
+                          onClick={() => onVsChange(r.teamKey)}
+                          className="editorial-btn px-2 py-0.5 text-[11px]"
+                        >
+                          <span className="num opacity-80">{r.label}</span>
+                          <span className="max-w-[110px] truncate">{r.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {comparison ? (
+                  <>
+                    {/* PK Summary Banner */}
+                    <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--rule)] bg-[var(--surface)] p-3.5 sm:grid-cols-3">
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <RankMark rank={comparison.teamA.rank} />
+                          <span className="truncate text-sm font-semibold text-[var(--ink)]">{comparison.teamA.name}</span>
+                        </div>
+                        <div className="num mt-1 text-xl font-semibold text-[var(--ink)]">{fmtScore(comparison.teamA.score)}</div>
+                        <div className="num text-[11px] text-[var(--ink-3)]">
+                          基础 {fmtScore(comparison.teamA.weightedScore)} + 榜首 {comparison.teamA.leaderBonus} · 通 {comparison.teamA.passCount}/{probCount}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col items-center justify-center border-y border-[var(--rule)] py-2 sm:border-x sm:border-y-0 sm:px-3">
+                        <div className="text-[11px] text-[var(--ink-3)]">总分净差（左 − 右）</div>
+                        <div
+                          className={cx(
+                            'num mt-0.5 text-2xl font-semibold',
+                            comparison.totalDiff > 0
+                              ? 'text-[var(--pass)]'
+                              : comparison.totalDiff < 0
+                                ? 'text-[var(--signal)]'
+                                : 'text-[var(--ink-2)]',
+                          )}
+                        >
+                          {comparison.totalDiff > 0 ? `+${fmtScore(comparison.totalDiff)}` : fmtScore(comparison.totalDiff)}
+                        </div>
+                        <div className="num mt-0.5 text-[11px] text-[var(--ink-2)]">
+                          单题胜负 {comparison.winsA} 胜 · {comparison.ties} 平 · {comparison.winsB} 负
+                        </div>
+                      </div>
+
+                      <div className="sm:text-right">
+                        <div className="flex items-center gap-1.5 sm:justify-end">
+                          <button
+                            type="button"
+                            onClick={() => onOpenTeam(comparison.teamB.teamKey)}
+                            className="cursor-pointer truncate text-sm font-semibold text-[var(--ink)] hover:text-[var(--signal)] hover:underline"
+                          >
+                            {comparison.teamB.name}
+                          </button>
+                          <RankMark rank={comparison.teamB.rank} />
+                        </div>
+                        <div className="num mt-1 text-xl font-semibold text-[var(--ink)]">{fmtScore(comparison.teamB.score)}</div>
+                        <div className="num text-[11px] text-[var(--ink-3)]">
+                          基础 {fmtScore(comparison.teamB.weightedScore)} + 榜首 {comparison.teamB.leaderBonus} · 通 {comparison.teamB.passCount}/{probCount}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-[var(--ink-3)]">点击任意算子行可展开双方 5 个公开用例实测耗时并排对比</span>
+                      <div className="inline-flex rounded-md border border-[var(--rule)] bg-[var(--surface-muted)] p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setPkSort('diff')}
+                          className={cx(
+                            'cursor-pointer rounded px-2 py-0.5 font-medium',
+                            pkSort === 'diff' ? 'bg-[var(--surface)] text-[var(--ink)]' : 'text-[var(--ink-2)]',
+                          )}
+                        >
+                          按分差绝对值
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPkSort('name')}
+                          className={cx(
+                            'cursor-pointer rounded px-2 py-0.5 font-medium',
+                            pkSort === 'name' ? 'bg-[var(--surface)] text-[var(--ink)]' : 'text-[var(--ink-2)]',
+                          )}
+                        >
+                          按题名顺序
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[680px] border-collapse text-left text-[12.5px]">
+                        <thead>
+                          <tr className="border-b border-[var(--rule)] text-[11px] font-medium text-[var(--ink-3)]">
+                            <th className="py-2 pr-2">算子题</th>
+                            <th className="py-2 px-2">权重</th>
+                            <th className="py-2 px-2 text-right">{comparison.teamA.name}</th>
+                            <th className="py-2 px-2 text-right">单题分差</th>
+                            <th className="py-2 px-2 text-right">{comparison.teamB.name}</th>
+                            <th className="py-2 pl-2 text-right">含榜首净贡献差</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {pkItems.map((it) => {
+                            const expanded = pkExpanded === it.slug;
+                            return (
+                              <Fragment key={it.slug}>
+                                <tr
+                                  onClick={() => setPkExpanded((cur) => (cur === it.slug ? null : it.slug))}
+                                  className={cx(
+                                    'cursor-pointer border-b border-[var(--rule)] last:border-b-0 hover:bg-[var(--surface-hover)]',
+                                    expanded && 'bg-[var(--surface-hover)]',
+                                  )}
+                                >
+                                  <td className="py-2 pr-2">
+                                    <span className="num mr-1.5 text-[10px] text-[var(--ink-3)]">{expanded ? '▾' : '▸'}</span>
+                                    <span className="font-medium text-[var(--ink)]">{it.title}</span>
+                                  </td>
+                                  <td className="py-2 px-2">
+                                    <DifficultyBadge difficulty={it.difficulty} compact />
+                                  </td>
+                                  <td className="num py-2 px-2 text-right">
+                                    <span className={it.scoreDiff > 0 ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-2)]'}>
+                                      {fmtScore(it.scoreA)}
+                                    </span>
+                                    {it.rankA != null && (
+                                      <span className="ml-1 text-[10.5px] text-[var(--ink-3)]">
+                                        #{it.rankA}
+                                        {it.isLeaderA ? '👑' : ''}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="num py-2 px-2 text-right text-xs">
+                                    <span
+                                      className={
+                                        it.scoreDiff > 0.005
+                                          ? 'font-medium text-[var(--pass)]'
+                                          : it.scoreDiff < -0.005
+                                            ? 'font-medium text-[var(--signal)]'
+                                            : 'text-[var(--ink-3)]'
+                                      }
+                                    >
+                                      {it.scoreDiff > 0.005
+                                        ? `+${fmtScore(it.scoreDiff)}`
+                                        : it.scoreDiff < -0.005
+                                          ? fmtScore(it.scoreDiff)
+                                          : '0.00'}
+                                    </span>
+                                  </td>
+                                  <td className="num py-2 px-2 text-right">
+                                    <span className={it.scoreDiff < 0 ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-2)]'}>
+                                      {fmtScore(it.scoreB)}
+                                    </span>
+                                    {it.rankB != null && (
+                                      <span className="ml-1 text-[10.5px] text-[var(--ink-3)]">
+                                        #{it.rankB}
+                                        {it.isLeaderB ? '👑' : ''}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="num py-2 pl-2 text-right font-semibold">
+                                    <span
+                                      className={
+                                        it.netDiff > 0.005
+                                          ? 'text-[var(--pass)]'
+                                          : it.netDiff < -0.005
+                                            ? 'text-[var(--signal)]'
+                                            : 'text-[var(--ink-3)]'
+                                      }
+                                    >
+                                      {it.netDiff > 0.005
+                                        ? `+${fmtScore(it.netDiff)}`
+                                        : it.netDiff < -0.005
+                                          ? fmtScore(it.netDiff)
+                                          : '0.00'}
+                                    </span>
+                                    {it.bonusDiff !== 0 && (
+                                      <span className="ml-1 text-[10px] font-normal text-[var(--gold)]">
+                                        (含榜首 {it.bonusDiff > 0 ? `+${it.bonusDiff}` : it.bonusDiff})
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                                {expanded && it.visibleTestcases.length > 0 && (
+                                  <tr className="border-b border-[var(--rule)] bg-[var(--paper)]">
+                                    <td colSpan={6} className="px-4 py-2.5">
+                                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
+                                        {it.visibleTestcases.map((tc, i) => {
+                                          const ma = it.testcasesA[i];
+                                          const mb = it.testcasesB[i];
+                                          const passA = isPassTestcase(ma);
+                                          const passB = isPassTestcase(mb);
+                                          const aFaster = passA && passB && ma!.time! < mb!.time! - 0.005;
+                                          const bFaster = passA && passB && mb!.time! < ma!.time! - 0.005;
+                                          return (
+                                            <div
+                                              key={tc.id}
+                                              className="num rounded border border-[var(--rule)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px]"
+                                            >
+                                              <div className="flex justify-between text-[var(--ink-3)]">
+                                                <span>Case {tc.index}</span>
+                                                <span>best {fmtUs(tc.tbest)}</span>
+                                              </div>
+                                              <div className="mt-1 flex justify-between">
+                                                <span className="truncate text-[var(--ink-3)]">左</span>
+                                                <span className={aFaster ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink)]'}>
+                                                  {passA ? `${fmtUs(ma?.time)} (${fmtRatio(ma?.ratio)})` : shortStatusLabel(ma?.status)}
+                                                </span>
+                                              </div>
+                                              <div className="flex justify-between">
+                                                <span className="truncate text-[var(--ink-3)]">右</span>
+                                                <span className={bFaster ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink)]'}>
+                                                  {passB ? `${fmtUs(mb?.time)} (${fmtRatio(mb?.ratio)})` : shortStatusLabel(mb?.status)}
+                                                </span>
+                                              </div>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                )}
+                              </Fragment>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                ) : (
+                  <div className="py-10 text-center text-xs text-[var(--ink-3)]">暂无可对比的对手队伍</div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { fmtInt, fmtPct, fmtScore } from '../../shared/format.ts';
-import { nearSweepTeams, operatorBattles } from '../../shared/insights.ts';
+import { nearSweepTeams, operatorBattles, problemSpreadStats } from '../../shared/insights.ts';
 import type { Snapshot } from '../../shared/types.ts';
 import { CrownPill, DifficultyBadge, RankMark } from './ui.tsx';
 
@@ -13,7 +13,9 @@ export function AnalysisPanel({
   onOpenTeam: (teamKey: string) => void;
   onPickProblem: (slug: string) => void;
 }) {
+  const probCount = snap.problems.length;
   const battles = useMemo(() => operatorBattles(snap.problems), [snap.problems]);
+  const spreads = useMemo(() => problemSpreadStats(snap.problems), [snap.problems]);
   const crownHolders = useMemo(
     () =>
       snap.total.rows
@@ -21,17 +23,18 @@ export function AnalysisPanel({
         .sort((a, b) => b.leaderBonus - a.leaderBonus || b.leaderCount - a.leaderCount || b.score - a.score),
     [snap.total.rows],
   );
-  const nearSweep = useMemo(() => nearSweepTeams(snap, Math.max(1, snap.problems.length - 2)).slice(0, 30), [snap]);
+  const nearSweep = useMemo(() => nearSweepTeams(snap, Math.max(1, probCount - 2)).slice(0, 30), [snap, probCount]);
 
   return (
     <div className="space-y-6">
-      {/* 10 Operator Crown Battle Table */}
+      {/* Operator Crown Battle Table */}
       <section className="editorial-panel overflow-hidden">
         <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--rule)] px-4 py-3">
           <div>
-            <h2 className="text-sm font-semibold text-[var(--ink)]">十题榜首争夺与权重总览</h2>
+            <h2 className="text-sm font-semibold text-[var(--ink)]">{probCount} 题榜首争夺与权重总览</h2>
             <p className="mt-0.5 text-xs text-[var(--ink-2)]">
-              每道算子当前第 1 名独享 <span className="num text-[var(--ink)]">+10 × 难度系数</span> 榜首奖励；因 50 用例各自按全场最优 <span className="num">tbest</span> 计分，「距满分余量 (100−#1)」越大说明各 shape 最优越分散、综合泛化提升空间越大。
+              每道算子当前第 1 名独享 <span className="num text-[var(--ink)]">+10 × 难度系数</span> 榜首奖励；因 50 用例各自按全场最优{' '}
+              <span className="num">tbest</span> 计分，「距满分余量 (100−#1)」越大说明各 shape 最优越分散、综合泛化提升空间越大。
             </p>
           </div>
           <span className="num text-xs text-[var(--ink-3)]">点击算子名看用例耗时</span>
@@ -45,7 +48,9 @@ export function AnalysisPanel({
                 <th className="py-2.5 px-2">当前榜首 (#1)</th>
                 <th className="py-2.5 px-2">紧随其后 (#2)</th>
                 <th className="py-2.5 px-2 text-right">领先分差</th>
-                <th className="py-2.5 px-2 text-right" title="100 − 当前榜首分：越大代表 50 个用例的 tbest 越分散，泛化优化空间越大">距满分余量</th>
+                <th className="py-2.5 px-2 text-right" title="100 − 当前榜首分：越大代表 50 个用例的 tbest 越分散，泛化优化空间越大">
+                  距满分余量
+                </th>
                 <th className="py-2.5 px-2 text-right">Top 10 线</th>
                 <th className="py-2.5 px-2 text-right">通过率</th>
                 <th className="py-2.5 pl-2 pr-4 text-right">提交数</th>
@@ -122,12 +127,97 @@ export function AnalysisPanel({
         </div>
       </section>
 
+      {/* Operator Spread & Difficulty / Pitfall Index */}
+      <section className="editorial-panel overflow-hidden">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--rule)] px-4 py-3">
+          <div>
+            <h3 className="text-sm font-semibold text-[var(--ink)]">算子区分度与踩坑指数</h3>
+            <p className="mt-0.5 text-xs text-[var(--ink-2)]">
+              横条展示有效得分的 <span className="num text-[var(--ink)]">P75 → 中位数 → P25</span> 区间、竖线为{' '}
+              <span className="num text-[var(--ink)]">Top 10</span>、红点为 <span className="num text-[var(--signal)]">#1</span>；「人均提交/通过」越大说明调试踩坑与调优代价越高。
+            </p>
+          </div>
+          <span className="num text-[11px] text-[var(--ink-3)]">0 — 100 分刻度</span>
+        </div>
+        <div className="divide-y divide-[var(--rule)]">
+          {spreads.map((s) => {
+            const p75 = s.p75Score ?? 0;
+            const med = s.medianScore ?? 0;
+            const p25 = s.p25Score ?? 0;
+            const t10 = s.top10Score ?? 0;
+            const top1 = s.leaderScore ?? 0;
+            return (
+              <div
+                key={s.slug}
+                onClick={() => onPickProblem(s.slug)}
+                className="flex cursor-pointer flex-col gap-2 px-4 py-2.5 hover:bg-[var(--surface-hover)] md:flex-row md:items-center md:gap-4"
+              >
+                <div className="flex items-center justify-between gap-2 md:w-52 md:shrink-0">
+                  <span className="truncate text-[13px] font-medium text-[var(--ink)]">{s.title}</span>
+                  <DifficultyBadge difficulty={s.difficulty} compact />
+                </div>
+
+                {/* 0..100 Quantile Strip */}
+                <div
+                  className="relative h-5 flex-1"
+                  title={`${s.title}：P75 ${fmtScore(s.p75Score)} · 中位 ${fmtScore(s.medianScore)} · P25 ${fmtScore(s.p25Score)} · Top10 ${fmtScore(s.top10Score)} · #1 ${fmtScore(s.leaderScore)}`}
+                >
+                  <div className="absolute top-1/2 right-0 left-0 h-[2px] -translate-y-1/2 rounded bg-[var(--rule)]" />
+                  {s.p75Score != null && s.p25Score != null && (
+                    <div
+                      className="absolute top-1/2 h-2 -translate-y-1/2 rounded-sm bg-[var(--ink)]/25"
+                      style={{ left: `${Math.min(100, p75)}%`, width: `${Math.max(1, p25 - p75)}%` }}
+                    />
+                  )}
+                  {s.medianScore != null && (
+                    <span
+                      className="absolute top-1/2 h-3.5 w-[2px] -translate-y-1/2 bg-[var(--ink)]"
+                      style={{ left: `${Math.min(100, med)}%` }}
+                    />
+                  )}
+                  {s.top10Score != null && (
+                    <span
+                      className="absolute top-1/2 h-3.5 w-[2px] -translate-y-1/2 bg-[var(--gold)]"
+                      style={{ left: `${Math.min(100, t10)}%` }}
+                    />
+                  )}
+                  {s.leaderScore != null && (
+                    <span
+                      className="absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--signal)] ring-2 ring-[var(--surface)]"
+                      style={{ left: `${Math.min(100, top1)}%` }}
+                    />
+                  )}
+                </div>
+
+                <div className="num flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--ink-2)] md:w-[330px] md:shrink-0 md:justify-end">
+                  <span title="中位数 → 榜首 跨度">
+                    中位 <strong className="text-[var(--ink)]">{fmtScore(s.medianScore, 1)}</strong>
+                  </span>
+                  <span title="榜首与第 10 名分差">
+                    #1−T10 <strong className="text-[var(--ink)]">{s.spreadTop10 != null ? `+${s.spreadTop10.toFixed(1)}` : '—'}</strong>
+                  </span>
+                  <span title={`总提交 ${fmtInt(s.submissionCount)} · WA ${fmtInt(s.wrongCount)} · 失败 ${fmtInt(s.failCount)}`}>
+                    均提{' '}
+                    <strong className={s.subsPerPass != null && s.subsPerPass >= 35 ? 'text-[var(--signal)]' : 'text-[var(--ink)]'}>
+                      {s.subsPerPass != null ? `${s.subsPerPass.toFixed(1)}×` : '—'}
+                    </strong>
+                  </span>
+                  <span className="text-[var(--ink-3)]" title="未通过 / 异常评测累计次数">
+                    WA/错 {fmtInt(s.wrongCount + s.failCount)}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Bottom 2-col: Crown Holders + Near-Sweep Teams */}
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="editorial-panel overflow-hidden">
           <div className="border-b border-[var(--rule)] px-4 py-3">
             <h3 className="text-sm font-semibold text-[var(--ink)]">榜首奖励归属榜</h3>
-            <p className="mt-0.5 text-xs text-[var(--ink-2)]">共 {crownHolders.length} 支队伍瓜分 10 道题的榜首加分</p>
+            <p className="mt-0.5 text-xs text-[var(--ink-2)]">共 {crownHolders.length} 支队伍瓜分 {probCount} 道题的榜首加分</p>
           </div>
           <div className="divide-y divide-[var(--rule)]">
             {crownHolders.map((t) => {
@@ -167,12 +257,14 @@ export function AnalysisPanel({
 
         <section className="editorial-panel overflow-hidden">
           <div className="border-b border-[var(--rule)] px-4 py-3">
-            <h3 className="text-sm font-semibold text-[var(--ink)]">冲刺 10 题全通观察</h3>
-            <p className="mt-0.5 text-xs text-[var(--ink-2)]">已过 8–9 题、仅差 1–2 道算子即可全通的队伍（按总分排前 30）</p>
+            <h3 className="text-sm font-semibold text-[var(--ink)]">冲刺 {probCount} 题全通观察</h3>
+            <p className="mt-0.5 text-xs text-[var(--ink-2)]">
+              已过 {Math.max(1, probCount - 2)}–{Math.max(1, probCount - 1)} 题、仅差 1–2 道算子即可全通的队伍（按总分排前 30）
+            </p>
           </div>
           <div className="max-h-[420px] divide-y divide-[var(--rule)] overflow-y-auto">
             {nearSweep.length === 0 ? (
-              <div className="p-8 text-center text-xs text-[var(--ink-3)]">暂无 8–9 题队伍</div>
+              <div className="p-8 text-center text-xs text-[var(--ink-3)]">暂无差 1–2 题全通队伍</div>
             ) : (
               nearSweep.map(({ team, missingSlugs }) => (
                 <div
@@ -184,13 +276,24 @@ export function AnalysisPanel({
                     <div className="flex items-center gap-2">
                       <RankMark rank={team.rank} />
                       <span className="truncate text-[13px] font-medium text-[var(--ink)]">{team.name}</span>
-                      <span className="num text-[11px] text-[var(--ink-3)]">{team.passCount}/10</span>
+                      <span className="num text-[11px] text-[var(--ink-3)]">
+                        {team.passCount}/{probCount}
+                      </span>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1 pl-8 text-[10.5px] text-[var(--ink-2)]">
                       <span className="text-[var(--ink-3)]">待破：</span>
                       {missingSlugs.map((m) => (
-                        <span key={m.slug} className="num rounded border border-[var(--rule)] px-1.5 py-0.5">
+                        <span
+                          key={m.slug}
+                          className={
+                            m.attempted
+                              ? 'num rounded border border-dashed border-[var(--gold-border)] bg-[var(--gold-soft)]/50 px-1.5 py-0.5 text-[var(--gold)]'
+                              : 'num rounded border border-[var(--rule)] px-1.5 py-0.5'
+                          }
+                          title={m.attempted ? `已提交尝试但尚未通过${m.status ? `（${m.status}）` : '（0 分）'}` : '尚未提交'}
+                        >
                           {m.title} ×{m.difficulty}
+                          {m.attempted ? ' · 0分' : ''}
                         </span>
                       ))}
                     </div>

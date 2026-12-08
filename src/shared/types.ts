@@ -27,6 +27,8 @@ export interface TeamProblemCell {
   score: number;
   /** 该题是否当前第 1 名（触发 difficulty × 10 榜首奖励）；仅 true 时存在 */
   isLeader?: boolean;
+  /** 仅在非 Pass（如 Compile Error / Wrong Answer）时携带 */
+  status?: string;
   updatedAt?: string | null;
 }
 
@@ -221,4 +223,55 @@ export interface StatsSummary {
   geo: NamedCount[];
   dev: NamedCount[];
   online: number;
+}
+
+/** 持久化历史采样点（用于分数线趋势与各题 tbest 收敛曲线） */
+export interface HistoryProblemPoint {
+  top1: number | null;
+  top10: number | null;
+  tbest: (number | null)[];
+}
+
+export interface HistoryPoint {
+  /** 采样时间戳（ms） */
+  at: number;
+  /** 关键名次分数线：key = "1" | "3" | "10" | "20" | "50" | "100" */
+  cutoffs: Record<string, number | null>;
+  fullPassCount: number;
+  scoredCount: number;
+  submissionCount: number;
+  /** key = problem.slug */
+  problems: Record<string, HistoryProblemPoint>;
+}
+
+export type PersistedEventKind = 'submit' | 'crown' | 'tbest';
+
+export interface PersistedEvent {
+  id: string;
+  kind: PersistedEventKind;
+  boardId: string;
+  boardTitle: string;
+  teamKey: string;
+  name: string;
+  rank: number;
+  prevRank: number | null;
+  score: number;
+  prevScore: number | null;
+  detail?: string;
+  detectedAt: number;
+}
+
+/** /api/history */
+export interface HistoryPayload {
+  ok: true;
+  points: HistoryPoint[];
+  events: PersistedEvent[];
+}
+
+/** WebSocket 轻量心跳帧（榜单无变化时免广播 685KB 快照） */
+export interface StreamHeartbeat {
+  type: 'heartbeat';
+  at: number;
+  generatedAt: string;
+  clients: number;
 }

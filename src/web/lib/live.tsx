@@ -1,9 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { diffSnapshots, type LiveChange } from '../../shared/insights.ts';
-import type { Snapshot } from '../../shared/types.ts';
+import type { Snapshot, StreamHeartbeat } from '../../shared/types.ts';
+import { clearUnreadAlerts, notifyWatchChanges } from './alerts.ts';
 import { fetchSnapshot, streamUrl, type SnapshotResult } from './api.ts';
 import { MODE } from './config.ts';
+import { getStarKeys } from './stars.ts';
 import { createStore } from './store.ts';
 
 export type StreamState = 'connecting' | 'open' | 'off';
@@ -13,6 +15,7 @@ export interface LiveValue {
   error: Error | null;
   isFetching: boolean;
   stream: StreamState;
+  lastCheckedAt: number | null;
   refresh: () => void;
 }
 
@@ -30,15 +33,24 @@ export const CHANGE_TTL_MS = 30 * 60_000;
 const QUERY_KEY = ['ict-snapshot'];
 const MAX_WS_RETRIES = 3;
 
-async function decodeFrame(data: ArrayBuffer | string): Promise<Snapshot> {
-  if (typeof data === 'string') return JSON.parse(data) as Snapshot;
+type DecodedFrame = { kind: 'heartbeat'; hb: StreamHeartbeat } | { kind: 'snapshot'; snap: Snapshot };
+
+async function decodeFrame(data: ArrayBuffer | string): Promise<DecodedFrame> {
+  if (typeof data === 'string') {
+    const parsed = JSON.parse(data) as Partial<StreamHeartbeat> & Partial<Snapshot>;
+    if (parsed.type === 'heartbeat' && typeof parsed.at === 'number') {
+      return { kind: 'heartbeat', hb: parsed as StreamHeartbeat };
+    }
+    return { kind: 'snapshot', snap: parsed as Snapshot };
+  }
   const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'));
-  return (await new Response(stream).json()) as Snapshot;
+  return { kind: 'snapshot', snap: (await new Response(stream).json()) as Snapshot };
 }
 
 export function LiveProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const [stream, setStream] = useState<StreamState>('off');
+  const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const forceNext = useRef(false);
 
   const query = useQuery({
@@ -46,7 +58,9 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     queryFn: async () => {
       const force = forceNext.current;
       forceNext.current = false;
-      return fetchSnapshot(force);
+      const res = await fetchSnapshot(force);
+      setLastCheckedAt(res.receivedAt);
+      return res;
     },
     refetchInterval: (q) => (stream === 'open' || q.state.data?.source === 'static' ? 60_000 : 30_000),
     staleTime: 10_000,
@@ -76,10 +90,17 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       };
       ws.onmessage = async (ev) => {
         try {
-          const snap = await decodeFrame(ev.data as ArrayBuffer | string);
+          const decoded = await decodeFrame(ev.data as ArrayBuffer | string);
+          if (decoded.kind === 'heartbeat') {
+            setLastCheckedAt(decoded.hb.at);
+            return;
+          }
+          const snap = decoded.snap;
+          const now = Date.now();
+          setLastCheckedAt(now);
           const cur = qc.getQueryData<SnapshotResult>(QUERY_KEY);
           if (cur && Date.parse(snap.generatedAt) < Date.parse(cur.snap.generatedAt)) return;
-          qc.setQueryData<SnapshotResult>(QUERY_KEY, { snap, source: 'push', receivedAt: Date.now() });
+          qc.setQueryData<SnapshotResult>(QUERY_KEY, { snap, source: 'push', receivedAt: now });
         } catch (err) {
           console.warn('[stream] bad frame', err);
         }
@@ -101,9 +122,12 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         ws = null;
         s?.close();
         setStream('off');
-      } else if (!ws && !timer) {
-        tries = 0;
-        connect();
+      } else {
+        clearUnreadAlerts();
+        if (!ws && !timer) {
+          tries = 0;
+          connect();
+        }
       }
     };
 
@@ -129,6 +153,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     const changes = diffSnapshots(prev, snap, now);
     if (!changes.length) return;
     changesStore.set((list) => [...changes, ...list.filter((c) => now - c.detectedAt < 6 * 3600_000)].slice(0, 400));
+    notifyWatchChanges(changes, new Set(getStarKeys()));
   }, [snap]);
 
   const refresh = useCallback(() => {
@@ -137,8 +162,8 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   }, [qc]);
 
   const value = useMemo<LiveValue>(
-    () => ({ data: query.data, error: query.error, isFetching: query.isFetching, stream, refresh }),
-    [query.data, query.error, query.isFetching, stream, refresh],
+    () => ({ data: query.data, error: query.error, isFetching: query.isFetching, stream, lastCheckedAt, refresh }),
+    [query.data, query.error, query.isFetching, stream, lastCheckedAt, refresh],
   );
   return <LiveContext value={value}>{children}</LiveContext>;
 }

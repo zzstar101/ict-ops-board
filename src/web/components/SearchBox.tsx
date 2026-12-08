@@ -50,6 +50,7 @@ export function SearchBox({
       <input
         type="text"
         role="searchbox"
+        data-board-search="true"
         value={draft}
         placeholder={placeholder}
         aria-label={ariaLabel}
@@ -100,7 +101,14 @@ export function SearchBox({
         >
           <span aria-hidden="true">×</span>
         </button>
-      ) : null}
+      ) : (
+        <kbd
+          aria-hidden="true"
+          className="num pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border border-[var(--rule)] bg-[var(--surface-muted)] px-1 text-[10px] text-[var(--ink-3)] sm:inline-block"
+        >
+          /
+        </kbd>
+      )}
     </span>
   );
 }

@@ -1,15 +1,19 @@
 import { Link } from '@tanstack/react-router';
 import { fmtTime, timeAgo } from '../../shared/format.ts';
+import { alertConfigStore, clearUnreadAlerts, toggleWatchAlerts, unreadAlertStore } from '../lib/alerts.ts';
 import { useNow } from '../lib/hooks.ts';
 import { useLive } from '../lib/live.tsx';
 import { cycleThemeMode, useThemeMode } from '../lib/theme.ts';
 import { cx } from './ui.tsx';
 
-export function Header() {
-  const { data, error, isFetching, stream, refresh } = useLive();
+export function Header({ onOpenActivity }: { onOpenActivity?: () => void }) {
+  const { data, error, isFetching, stream, lastCheckedAt, refresh } = useLive();
   const theme = useThemeMode();
+  const alertCfg = alertConfigStore.use();
+  const unread = unreadAlertStore.use();
   const now = useNow(1000);
   const gen = data ? Date.parse(data.snap.generatedAt) : null;
+  const freshAt = lastCheckedAt ?? gen;
 
   let tone: 'live' | 'poll' | 'warn' | 'err' = 'poll';
   let label = '连接中';
@@ -23,7 +27,7 @@ export function Header() {
     } else if (stream === 'open') {
       tone = 'live';
       label = '实时推送';
-      hint = `WebSocket 已连接，服务端每 ${(data.snap.push?.intervalMs ?? 30_000) / 1000} 秒刷新推送`;
+      hint = `WebSocket 已连接，服务端每 ${(data.snap.push?.intervalMs ?? 30_000) / 1000} 秒检查推送`;
     } else {
       tone = 'poll';
       label = '自动刷新';
@@ -49,6 +53,15 @@ export function Header() {
 
   const themeLabel = theme === 'system' ? '自动' : theme === 'light' ? '浅色' : '暗色';
 
+  const onAlertClick = () => {
+    if (unread > 0 && onOpenActivity) {
+      clearUnreadAlerts();
+      onOpenActivity();
+      return;
+    }
+    void toggleWatchAlerts();
+  };
+
   return (
     <header className="sticky top-0 z-30 border-b border-[var(--rule)] bg-[var(--surface)]/92 backdrop-blur-md">
       <div className="mx-auto flex h-13 max-w-[1360px] items-center justify-between gap-3 px-4 sm:px-6">
@@ -67,7 +80,35 @@ export function Header() {
           </span>
         </Link>
 
-        <div className="flex items-center gap-1.5 sm:gap-2.5">
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            className="editorial-btn relative px-2.5 py-1 text-xs"
+            aria-pressed={alertCfg.enabled}
+            onClick={onAlertClick}
+            title={
+              unread > 0
+                ? `有 ${unread} 条关注/榜首/tbest 新动态，点击查看`
+                : alertCfg.enabled
+                  ? '盯盘提醒已开启（关注队伍变动 / 榜首易主 / tbest 破纪录时提示，点击关闭）'
+                  : '开启盯盘提醒（副屏挂机时提示关注队伍异动、榜首易主与 tbest 刷新）'
+            }
+          >
+            <svg viewBox="0 0 20 20" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden>
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M15 8a5 5 0 0 0-10 0c0 4.5-2 5.5-2 5.5h14s-2-1-2-5.5ZM8.5 16.5a1.7 1.7 0 0 0 3 0"
+              />
+            </svg>
+            <span className="hidden lg:inline">{alertCfg.enabled ? '盯盘中' : '提醒'}</span>
+            {unread > 0 && (
+              <span className="num ml-0.5 rounded-full bg-[var(--signal)] px-1.5 text-[10px] font-bold text-white">
+                {unread}
+              </span>
+            )}
+          </button>
+
           <Link to="/mcp" className="editorial-btn px-2.5 py-1 text-xs" activeProps={{ 'aria-current': 'page' }}>
             <span className="num">MCP</span>
           </Link>
@@ -88,9 +129,12 @@ export function Header() {
           >
             <span className={cx('size-1.5 rounded-full', dotClass)} />
             <span className="font-medium text-[var(--ink)]">{label}</span>
-            {gen != null && (
-              <span className="num hidden text-[11px] text-[var(--ink-3)] md:inline" title={`快照生成于 ${fmtTime(gen, true)}（北京时间）`}>
-                · {timeAgo(gen, now)}
+            {freshAt != null && (
+              <span
+                className="num hidden text-[11px] text-[var(--ink-3)] md:inline"
+                title={`最近检查 ${fmtTime(freshAt, true)}${gen ? ` · 快照变动于 ${fmtTime(gen, true)}` : ''}（北京时间）`}
+              >
+                · {timeAgo(freshAt, now)}
               </span>
             )}
           </div>

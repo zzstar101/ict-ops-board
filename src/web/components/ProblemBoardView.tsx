@@ -1,11 +1,28 @@
 import { useMemo, useState } from 'react';
-import { fmtInt, fmtPct, fmtRatio, fmtScore, fmtTime, fmtUs } from '../../shared/format.ts';
-import { searchProblemRows, visibleEfficiencyOf } from '../../shared/insights.ts';
-import type { ProblemBoard, Snapshot } from '../../shared/types.ts';
-import { csvUrl, hit } from '../lib/api.ts';
+import { csvFilename, problemRowsToCsv } from '../../shared/csv.ts';
+import { fmtInt, fmtPct, fmtRatio, fmtScore, fmtTime, fmtUs, toMs } from '../../shared/format.ts';
+import { isPassTestcase, searchProblemRows, visibleCaseLeaders, visibleEfficiencyOf } from '../../shared/insights.ts';
+import type { ProblemBoard, ProblemRow, Snapshot } from '../../shared/types.ts';
+import { downloadCsv, hit } from '../lib/api.ts';
 import { useStars } from '../lib/stars.ts';
 import { SearchBox } from './SearchBox.tsx';
 import { CrownPill, cx, DifficultyBadge, EmptyState, RankMark, StarButton } from './ui.tsx';
+
+type ProbSortKey = 'score' | 'visEff' | 'hiddenDelta' | 'time' | `case:${number}`;
+
+export function shortStatusLabel(status: string | undefined): string {
+  if (!status || status === 'Pass') return 'Pass';
+  const s = status.toLowerCase();
+  if (s.includes('compile')) return 'CE';
+  if (s.includes('wrong')) return 'WA';
+  if (s.includes('time')) return 'TLE';
+  if (s.includes('memory')) return 'MLE';
+  if (s.includes('runtime')) return 'RE';
+  if (s.includes('skip')) return 'Skip';
+  return status.slice(0, 8);
+}
+
+const isRowFailed = (r: ProblemRow) => r.score <= 0 || Boolean(r.status && r.status !== 'Pass');
 
 export function ProblemBoardView({
   snap,
@@ -23,6 +40,10 @@ export function ProblemBoardView({
   onOpenTeam: (teamKey: string) => void;
 }) {
   const [limit, setLimit] = useState(100);
+  const [hideFailed, setHideFailed] = useState(false);
+  const [onlyStarred, setOnlyStarred] = useState(false);
+  const [sortKey, setSortKey] = useState<ProbSortKey>('score');
+  const [sortAsc, setSortAsc] = useState(false);
   const { set: starSet, toggle } = useStars();
 
   const board: ProblemBoard | undefined = useMemo(
@@ -30,21 +51,109 @@ export function ProblemBoardView({
     [snap.problems, slug],
   );
 
-  const filtered = useMemo(
-    () => (board ? searchProblemRows(board.rows, query) : []),
-    [board, query],
-  );
+  const failedCount = useMemo(() => (board ? board.rows.filter(isRowFailed).length : 0), [board]);
+  const caseLeaders = useMemo(() => (board ? visibleCaseLeaders(board) : []), [board]);
+
+  const effMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof visibleEfficiencyOf>>();
+    if (!board) return map;
+    for (const r of board.rows) map.set(r.teamKey, visibleEfficiencyOf(r));
+    return map;
+  }, [board]);
+
+  const toggleSort = (key: ProbSortKey) => {
+    if (sortKey === key) {
+      if (key === 'score') {
+        setSortAsc((a) => !a);
+      } else if (key.startsWith('case:')) {
+        if (sortAsc) setSortAsc(false);
+        else {
+          setSortKey('score');
+          setSortAsc(false);
+        }
+      } else if (!sortAsc) {
+        setSortAsc(true);
+      } else {
+        setSortKey('score');
+        setSortAsc(false);
+      }
+    } else {
+      setSortKey(key);
+      // Case 耗时默认升序（最快排最前），其余默认降序
+      setSortAsc(key.startsWith('case:'));
+    }
+    setLimit(100);
+  };
+
+  const sortArrow = (key: ProbSortKey) =>
+    sortKey === key ? <span className="ml-0.5 text-[var(--signal)]">{sortAsc ? '↑' : '↓'}</span> : null;
+
+  const filtered = useMemo(() => {
+    if (!board) return [];
+    let rows = searchProblemRows(board.rows, query);
+    if (hideFailed) rows = rows.filter((r) => !isRowFailed(r));
+    if (onlyStarred) rows = rows.filter((r) => starSet.has(r.teamKey));
+    if (sortKey === 'score' && !sortAsc) return rows;
+
+    const dir = sortAsc ? 1 : -1;
+    const sorted = [...rows];
+    sorted.sort((a, b) => {
+      if (sortKey === 'score') return (a.score - b.score) * dir || a.rank - b.rank;
+      if (sortKey === 'visEff') {
+        const ea = effMap.get(a.teamKey)?.visibleEffPct ?? null;
+        const eb = effMap.get(b.teamKey)?.visibleEffPct ?? null;
+        if (ea == null && eb == null) return a.rank - b.rank;
+        if (ea == null) return 1;
+        if (eb == null) return -1;
+        return (ea - eb) * dir || a.rank - b.rank;
+      }
+      if (sortKey === 'hiddenDelta') {
+        const da = effMap.get(a.teamKey)?.hiddenDelta ?? null;
+        const db = effMap.get(b.teamKey)?.hiddenDelta ?? null;
+        if (da == null && db == null) return a.rank - b.rank;
+        if (da == null) return 1;
+        if (db == null) return -1;
+        return (da - db) * dir || a.rank - b.rank;
+      }
+      if (sortKey === 'time') {
+        const ta = toMs(a.submittedAt) ?? 0;
+        const tb = toMs(b.submittedAt) ?? 0;
+        return (ta - tb) * dir || a.rank - b.rank;
+      }
+      if (sortKey.startsWith('case:')) {
+        const idx = Number(sortKey.slice(5));
+        const ma = a.testcases[idx];
+        const mb = b.testcases[idx];
+        const ta = isPassTestcase(ma) ? ma!.time! : null;
+        const tb = isPassTestcase(mb) ? mb!.time! : null;
+        if (ta == null && tb == null) return a.rank - b.rank;
+        if (ta == null) return 1;
+        if (tb == null) return -1;
+        return (ta - tb) * dir || a.rank - b.rank;
+      }
+      return a.rank - b.rank;
+    });
+    return sorted;
+  }, [board, query, hideFailed, onlyStarred, starSet, sortKey, sortAsc, effMap]);
 
   if (!board) return <EmptyState>暂无算子题目数据</EmptyState>;
 
   const shown = filtered.slice(0, limit);
   const { meta } = board;
   const visible = meta.visibleTestcases;
-  const leader = board.rows[0] ?? null;
+  const leader = board.rows[0] && board.rows[0].score > 0 ? board.rows[0] : null;
+  const isFiltered = Boolean(query || hideFailed || onlyStarred);
+
+  const exportCsv = () => {
+    hit({ k: 'csv', t: meta.slug });
+    const rowsToExport = isFiltered ? filtered : board.rows;
+    const csv = problemRowsToCsv(board, rowsToExport);
+    downloadCsv(csv, csvFilename(meta.slug, isFiltered ? 'filtered' : ''));
+  };
 
   return (
     <div className="space-y-4">
-      {/* 10-Operator Selector Grid */}
+      {/* Operator Selector Grid */}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
         {snap.problems.map((pb) => {
           const active = pb.meta.slug === board.meta.slug;
@@ -57,6 +166,8 @@ export function ProblemBoardView({
               onClick={() => {
                 onPickProblem(pb.meta.slug);
                 setLimit(100);
+                setSortKey('score');
+                setSortAsc(false);
               }}
               className={cx(
                 'cursor-pointer rounded-lg border px-3 py-2 text-left transition-colors',
@@ -76,7 +187,7 @@ export function ProblemBoardView({
                 />
               </div>
               <div className="num mt-1.5 flex items-center justify-between text-[10.5px] text-[var(--ink-3)]">
-                <span className="text-[var(--ink-2)]">{top ? fmtScore(top.score) : '—'}</span>
+                <span className="text-[var(--ink-2)]">{top && top.score > 0 ? fmtScore(top.score) : '—'}</span>
                 <span>{fmtInt(pb.reportedTotal || pb.rows.length)} 队</span>
               </div>
             </button>
@@ -97,13 +208,29 @@ export function ProblemBoardView({
             </div>
             <div className="num mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--ink-2)]">
               <span>
-                榜首 <strong className="text-[var(--ink)]">{leader ? `${leader.name} (${fmtScore(leader.score)})` : '—'}</strong>
+                榜首{' '}
+                {leader ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenTeam(leader.teamKey)}
+                    className="cursor-pointer font-semibold text-[var(--ink)] hover:text-[var(--signal)] hover:underline"
+                  >
+                    {leader.name} ({fmtScore(leader.score)})
+                  </button>
+                ) : (
+                  <strong className="text-[var(--ink)]">—</strong>
+                )}
               </span>
               <span>
                 通过率 <strong className="text-[var(--ink)]">{fmtPct(meta.passCount, meta.attemptCount)}</strong>（{fmtInt(meta.passCount)} / {fmtInt(meta.attemptCount)}）
               </span>
               <span>
                 提交 <strong className="text-[var(--ink)]">{fmtInt(meta.submissionCount)}</strong> 次
+                {meta.passCount > 0 && (
+                  <span className="ml-1 text-[var(--ink-3)]">
+                    (均 {(meta.submissionCount / meta.passCount).toFixed(1)} 次/通过队)
+                  </span>
+                )}
               </span>
             </div>
           </div>
@@ -117,32 +244,126 @@ export function ProblemBoardView({
             >
               原题页 ↗
             </a>
-            <a
-              href={csvUrl(meta.slug)}
-              download
-              onClick={() => hit({ k: 'csv', t: meta.slug })}
+            <button
+              type="button"
+              onClick={exportCsv}
               className="editorial-btn px-2.5 py-1 text-xs"
+              title={isFiltered ? `导出当前筛选出的 ${filtered.length} 条记录 CSV` : '导出该题完整榜单 CSV'}
             >
-              CSV
-            </a>
+              CSV{isFiltered ? ` (${filtered.length})` : ''}
+            </button>
           </div>
         </div>
+
+        {/* 5 个公开用例 tbest 持有者溯源条 */}
+        {caseLeaders.some((c) => c.holders.length > 0) && (
+          <div className="mt-3 grid grid-cols-1 gap-1.5 border-t border-[var(--rule)] pt-3 sm:grid-cols-5">
+            {caseLeaders.map((cl, idx) => {
+              const first = cl.holders[0];
+              const sortId: ProbSortKey = `case:${idx}`;
+              const activeSort = sortKey === sortId;
+              return (
+                <div
+                  key={cl.id}
+                  className={cx(
+                    'rounded-md border px-2.5 py-1.5 text-[11px] transition-colors',
+                    activeSort
+                      ? 'border-[var(--signal)] bg-[var(--signal-surface)]'
+                      : 'border-[var(--rule)] bg-[var(--paper)]',
+                  )}
+                >
+                  <div className="num flex items-center justify-between gap-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort(sortId)}
+                      className="cursor-pointer font-semibold text-[var(--ink-2)] hover:text-[var(--signal)]"
+                      title={`点击按 Case ${cl.index} 实测耗时排序`}
+                    >
+                      Case {cl.index}
+                      {sortArrow(sortId)}
+                    </button>
+                    <span className="text-[var(--pass)]">{fmtUs(cl.tbest ?? cl.fastestTime)}</span>
+                  </div>
+                  {first ? (
+                    <div className="mt-0.5 flex items-center justify-between gap-1 truncate">
+                      <button
+                        type="button"
+                        onClick={() => onOpenTeam(first.teamKey)}
+                        className="cursor-pointer truncate text-[var(--ink)] hover:text-[var(--signal)] hover:underline"
+                        title={`Case ${cl.index} 有效最快：${cl.holders.map((h) => `${h.name} (#${h.rank}, ${fmtUs(h.time)})`).join('、')}`}
+                      >
+                        {first.name}
+                      </button>
+                      <span className="num shrink-0 text-[10px] text-[var(--ink-3)]">
+                        #{first.rank}
+                        {cl.holders.length > 1 ? ` +${cl.holders.length - 1}` : ''}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="mt-0.5 text-[var(--ink-3)]">暂无通过记录</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Search Bar */}
+      {/* Search & Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SearchBox
-          value={query}
-          onValue={(q) => {
-            onQuery(q);
-            setLimit(100);
-          }}
-          placeholder="搜索队名 / 提交者昵称 / ID"
-          className="w-64"
-          ariaLabel="搜索单题排行榜"
-        />
-        <div className="num text-xs text-[var(--ink-3)]">
-          单题分随 50 用例全场最优 tbest 动态重算 · 倍率 ≤1.05× <span className="text-[var(--pass)]">绿标</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <SearchBox
+            value={query}
+            onValue={(q) => {
+              onQuery(q);
+              setLimit(100);
+            }}
+            placeholder="搜索队名 / 提交者昵称 / ID"
+            className="w-60 sm:w-64"
+            ariaLabel="搜索单题排行榜"
+          />
+          {failedCount > 0 && (
+            <button
+              type="button"
+              aria-pressed={hideFailed}
+              onClick={() => {
+                setHideFailed((v) => !v);
+                setLimit(100);
+              }}
+              className="editorial-btn px-2.5 py-1 text-xs"
+            >
+              隐藏未过 ({failedCount})
+            </button>
+          )}
+          <button
+            type="button"
+            aria-pressed={onlyStarred}
+            onClick={() => {
+              setOnlyStarred((v) => !v);
+              setLimit(100);
+            }}
+            className="editorial-btn px-2.5 py-1 text-xs"
+          >
+            仅看关注{starSet.size ? ` (${starSet.size})` : ''}
+          </button>
+        </div>
+        <div className="num flex items-center gap-2 text-xs text-[var(--ink-3)]">
+          {sortKey !== 'score' || sortAsc ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSortKey('score');
+                setSortAsc(false);
+              }}
+              className="cursor-pointer text-[var(--signal)] hover:underline"
+            >
+              恢复默认得分排序
+            </button>
+          ) : (
+            <span>
+              点击表头可按 Case / 效率 / 隐藏偏差排序 · 有效 Pass 倍率 ≤1.05× <span className="text-[var(--pass)]">绿标</span>
+            </span>
+          )}
         </div>
       </div>
 
@@ -154,43 +375,83 @@ export function ProblemBoardView({
             {board.error}
           </div>
         )}
+        {board.truncated && (
+          <div className="border-b border-[var(--rule)] bg-[var(--surface-muted)] px-4 py-2 text-xs text-[var(--ink-2)]">
+            该题上榜队伍共 <span className="num font-semibold text-[var(--ink)]">{fmtInt(board.reportedTotal)}</span> 支，当前已拉取前{' '}
+            <span className="num font-semibold text-[var(--ink)]">{fmtInt(board.rows.length)}</span> 名。
+          </div>
+        )}
         {!shown.length ? (
           <EmptyState>没有找到匹配的记录</EmptyState>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[900px] border-collapse text-left text-[12.5px]">
+            <table className="w-full min-w-[920px] border-collapse text-left text-[12.5px]">
               <thead>
                 <tr className="border-b border-[var(--rule)] text-[11px] font-medium text-[var(--ink-3)]">
                   <th className="w-10 py-2.5 pl-3 pr-1"></th>
                   <th className="w-14 py-2.5 px-2">名次</th>
                   <th className="py-2.5 px-2">队伍 / 最新提交者</th>
-                  <th className="py-2.5 px-2 text-right">得分</th>
-                  <th className="py-2.5 px-2 text-right" title="公开 5 用例平均效率 avg(100×tbest/t) 及与 50 用例总分的偏差（透视 45 个隐藏用例泛化表现）">
-                    <div className="text-[var(--ink-2)]">公开效率</div>
-                    <div className="num text-[10px] font-normal text-[var(--ink-3)]">隐藏偏差</div>
+                  <th className="py-2.5 px-2 text-right">
+                    <button type="button" onClick={() => toggleSort('score')} className="cursor-pointer hover:text-[var(--ink)]">
+                      得分{sortArrow('score')}
+                    </button>
                   </th>
-                  {visible.map((tc) => (
-                    <th key={tc.id} className="py-2 px-2 text-right">
-                      <div className="text-[var(--ink-2)]">Case {tc.index}</div>
-                      <div className="num text-[10px] font-normal text-[var(--ink-3)]">
-                        best {tc.tbest != null ? fmtUs(tc.tbest) : '—'}
-                      </div>
-                    </th>
-                  ))}
-                  <th className="py-2.5 pl-2 pr-4 text-right">提交时间</th>
+                  <th
+                    className="py-2.5 px-2 text-right"
+                    title="公开 5 用例平均效率 avg(100×tbest/t) 及与 50 用例总分的偏差（透视 45 个隐藏用例泛化表现）"
+                  >
+                    <button type="button" onClick={() => toggleSort('visEff')} className="cursor-pointer text-[var(--ink-2)] hover:text-[var(--ink)]">
+                      公开效率{sortArrow('visEff')}
+                    </button>
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('hiddenDelta')}
+                        className="num cursor-pointer text-[10px] font-normal text-[var(--ink-3)] hover:text-[var(--ink)]"
+                      >
+                        隐藏偏差{sortArrow('hiddenDelta')}
+                      </button>
+                    </div>
+                  </th>
+                  {visible.map((tc, idx) => {
+                    const key: ProbSortKey = `case:${idx}`;
+                    return (
+                      <th key={tc.id} className="py-2 px-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort(key)}
+                          className="cursor-pointer text-[var(--ink-2)] hover:text-[var(--signal)]"
+                          title={`按 Case ${tc.index} 有效耗时排序`}
+                        >
+                          Case {tc.index}
+                          {sortArrow(key)}
+                        </button>
+                        <div className="num text-[10px] font-normal text-[var(--ink-3)]">
+                          best {tc.tbest != null ? fmtUs(tc.tbest) : '—'}
+                        </div>
+                      </th>
+                    );
+                  })}
+                  <th className="py-2.5 pl-2 pr-4 text-right">
+                    <button type="button" onClick={() => toggleSort('time')} className="cursor-pointer hover:text-[var(--ink)]">
+                      提交时间{sortArrow('time')}
+                    </button>
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {shown.map((r) => {
                   const starred = starSet.has(r.teamKey);
-                  const eff = visibleEfficiencyOf(r);
+                  const eff = effMap.get(r.teamKey) ?? visibleEfficiencyOf(r);
+                  const failed = isRowFailed(r);
                   return (
                     <tr
                       key={`${r.teamKey}-${r.rank}`}
                       onClick={() => onOpenTeam(r.teamKey)}
                       className={cx(
                         'cv-row cursor-pointer border-b border-[var(--rule)] transition-colors last:border-b-0 hover:bg-[var(--surface-hover)]',
-                        starred && 'bg-[var(--signal-soft)]/50',
+                        starred && 'bg-[var(--signal-surface)]',
+                        failed && !starred && 'opacity-75',
                       )}
                     >
                       <td className="py-2.5 pl-3 pr-1">
@@ -202,7 +463,15 @@ export function ProblemBoardView({
                       <td className="py-2.5 px-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium text-[var(--ink)]">{r.name}</span>
-                          {r.rank === 1 && <CrownPill bonus={meta.difficulty * 10} />}
+                          {r.rank === 1 && r.score > 0 && <CrownPill bonus={meta.difficulty * 10} />}
+                          {r.status && r.status !== 'Pass' && (
+                            <span
+                              className="num rounded border border-[var(--rule-strong)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-2)]"
+                              title={r.status}
+                            >
+                              {shortStatusLabel(r.status)}
+                            </span>
+                          )}
                         </div>
                         <div className="mt-0.5 text-[11px] text-[var(--ink-3)]">
                           {r.submitter}
@@ -210,7 +479,9 @@ export function ProblemBoardView({
                         </div>
                       </td>
                       <td className="num py-2.5 px-2 text-right">
-                        <div className="text-[13.5px] font-semibold text-[var(--ink)]">{fmtScore(r.score)}</div>
+                        <div className={cx('text-[13.5px] font-semibold', failed ? 'text-[var(--ink-3)]' : 'text-[var(--ink)]')}>
+                          {fmtScore(r.score)}
+                        </div>
                         <div className="text-[10.5px] text-[var(--ink-3)]">加权 {fmtScore(r.score * meta.difficulty)}</div>
                       </td>
                       <td className="num py-2.5 px-2 text-right" title="公开 5 用例均效率 avg(100×tbest/t)；下方为「综合得分 − 公开效率」，负值越小说明 45 个隐藏用例泛化越好">
@@ -234,7 +505,19 @@ export function ProblemBoardView({
                       </td>
                       {visible.map((tc, idx) => {
                         const m = r.testcases[idx];
-                        const nearBest = m?.ratio != null && m.ratio <= 1.05;
+                        const pass = isPassTestcase(m);
+                        if (!pass) {
+                          const stLbl = m?.status ? shortStatusLabel(m.status) : '—';
+                          return (
+                            <td key={tc.id} className="num py-2.5 px-2 text-right" title={m?.status || '未通过'}>
+                              <div className="text-[11px] text-[var(--ink-3)]">{stLbl}</div>
+                              <div className="text-[10px] text-[var(--ink-3)]/70">
+                                {m?.time != null && m.time > 0 ? fmtUs(m.time) : '—'}
+                              </div>
+                            </td>
+                          );
+                        }
+                        const nearBest = m?.ratio != null && m.ratio > 0 && m.ratio <= 1.05;
                         const slow = m?.ratio != null && m.ratio >= 2.0;
                         return (
                           <td key={tc.id} className="num py-2.5 px-2 text-right">

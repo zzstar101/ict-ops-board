@@ -1,7 +1,7 @@
 // Hono API（Bun 本地服务与 Cloudflare Worker 共用）
 import { Hono, type Context, type Env } from 'hono';
 import { cors } from 'hono/cors';
-import type { HealthInfo, HitEvent, OnlineInfo, Snapshot, StatsSummary } from '../shared/types.ts';
+import type { HealthInfo, HistoryPayload, HitEvent, OnlineInfo, Snapshot, StatsSummary } from '../shared/types.ts';
 import { contentDisposition, csvFilename, problemRowsToCsv, totalRowsToCsv } from './csv.ts';
 import { handleMcpRequest } from './mcp.ts';
 import { defaultMcpDataSource, type McpDataSource } from './mcp-tools.ts';
@@ -17,6 +17,9 @@ export interface ApiOptions<E extends Env> {
   runtime: HealthInfo['runtime'];
   pushIntervalMs: number | null;
   snapshot?: (c: Context<E>, force: boolean) => Promise<{ snap: Snapshot; via: string }>;
+  /** 可选：直接透传预压缩 gzip 快照（免 Worker 二次反序列化 + JSON.stringify） */
+  snapshotGzip?: (c: Context<E>, force: boolean) => Promise<{ gz: ArrayBuffer; via: string } | null>;
+  history?: (c: Context<E>) => Promise<HistoryPayload>;
   stats?: (c: Context<E>) => { backend: StatsBackend; key: string; ctx: HitContext } | null;
   online?: (c: Context<E>) => Promise<OnlineInfo>;
   mcpSource?: McpDataSource | ((c: Context<E>) => McpDataSource);
@@ -75,12 +78,34 @@ export function createApi<E extends Env = Env>(opts: ApiOptions<E>) {
 
   api.get('/snapshot', async (c) => {
     const force = isForce(c);
+    const wantsGzip = /\bgzip\b/i.test(c.req.header('accept-encoding') || '');
+    if (wantsGzip && opts.snapshotGzip) {
+      const hit = await opts.snapshotGzip(c, force).catch(() => null);
+      if (hit && hit.gz.byteLength > 0) {
+        return new Response(hit.gz, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Encoding': 'gzip',
+            Vary: 'Accept-Encoding',
+            'X-Source': hit.via,
+            'Cache-Control': 'no-store',
+          },
+          encodeBody: 'manual',
+        } as ResponseInit);
+      }
+    }
     const { snap, via } = opts.snapshot ? await opts.snapshot(c, force) : { snap: await getSnapshot({ force }), via: 'upstream' };
     if (!snap.total.rows.length && snap.problems.every((p) => !p.rows.length)) {
       return c.json({ error: 'upstream failure', detail: snap.total.error || snap.problems.map((p) => p.error).find(Boolean) || 'empty' }, 502);
     }
     c.header('X-Source', via);
     return c.json(snap);
+  });
+
+  api.get('/history', async (c) => {
+    if (!opts.history) return c.json<HistoryPayload>({ ok: true, points: [], events: [] });
+    return c.json(await opts.history(c));
   });
 
   api.get('/board/:id', async (c) => {

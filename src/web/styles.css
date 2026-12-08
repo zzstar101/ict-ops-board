@@ -21,6 +21,7 @@
   --ink-3: #8f8a7f;
   --signal: #c83226;
   --signal-soft: rgb(200 50 38 / 0.09);
+  --signal-surface: #fdf5f4;
   --signal-border: rgb(200 50 38 / 0.34);
   --gold: #a16207;
   --gold-soft: rgb(202 138 4 / 0.12);
@@ -42,6 +43,7 @@
   --ink-3: #6e6a60;
   --signal: #ef5347;
   --signal-soft: rgb(239 83 71 / 0.14);
+  --signal-surface: #251c1b;
   --signal-border: rgb(239 83 71 / 0.42);
   --gold: #facc15;
   --gold-soft: rgb(250 204 21 / 0.14);

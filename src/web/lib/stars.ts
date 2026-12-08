@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { createStore } from './store.ts';
 
 const STORAGE_KEY = 'ict-ops:stars:v1';
@@ -14,6 +15,8 @@ function readInitial(): string[] {
 }
 
 const starsStore = createStore<string[]>(typeof window !== 'undefined' ? readInitial() : []);
+
+export const getStarKeys = () => starsStore.get();
 
 function persist(list: string[]) {
   try {
@@ -39,11 +42,15 @@ export function clearStars() {
 
 export function useStars() {
   const keys = starsStore.use();
-  return {
-    keys,
-    set: new Set(keys),
-    isStarred: (teamKey: string) => keys.includes(teamKey),
-    toggle: toggleStarKey,
-    clear: clearStars,
-  };
+  const set = useMemo(() => new Set(keys), [keys]);
+  return useMemo(
+    () => ({
+      keys,
+      set,
+      isStarred: (teamKey: string) => set.has(teamKey),
+      toggle: toggleStarKey,
+      clear: clearStars,
+    }),
+    [keys, set],
+  );
 }

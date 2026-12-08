@@ -1,44 +1,84 @@
-import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useState } from 'react';
 import { fmtScore, fmtTime, timeAgo } from '../../shared/format.ts';
-import { recentActivity } from '../../shared/insights.ts';
+import { recentActivity, type LiveChange } from '../../shared/insights.ts';
 import type { Snapshot } from '../../shared/types.ts';
+import { clearUnreadAlerts } from '../lib/alerts.ts';
+import { fetchHistory } from '../lib/api.ts';
 import { useNow } from '../lib/hooks.ts';
 import { changesStore } from '../lib/live.tsx';
 import { useStars } from '../lib/stars.ts';
+import type { ActivityWindowParam } from '../router.tsx';
 import { DifficultyBadge, EmptyState } from './ui.tsx';
 
-const WINDOWS = [
-  { label: '近 1 小时', ms: 3600_000 },
-  { label: '近 6 小时', ms: 6 * 3600_000 },
-  { label: '近 24 小时', ms: 24 * 3600_000 },
-  { label: '近 7 天', ms: 7 * 86_400_000 },
+const WINDOWS: readonly { id: ActivityWindowParam; label: string; ms: number }[] = [
+  { id: '1h', label: '近 1 小时', ms: 3600_000 },
+  { id: '6h', label: '近 6 小时', ms: 6 * 3600_000 },
+  { id: '24h', label: '近 24 小时', ms: 24 * 3600_000 },
+  { id: '7d', label: '近 7 天', ms: 7 * 86_400_000 },
 ] as const;
 
 export function ActivityPanel({
   snap,
+  win,
+  slug,
+  onlyStarred,
+  onWin,
+  onSlug,
+  onOnlyStarred,
   onOpenTeam,
   onPickProblem,
 }: {
   snap: Snapshot;
+  win: ActivityWindowParam;
+  slug: string;
+  onlyStarred: boolean;
+  onWin: (w: ActivityWindowParam) => void;
+  onSlug: (s: string) => void;
+  onOnlyStarred: (v: boolean) => void;
   onOpenTeam: (teamKey: string) => void;
   onPickProblem: (slug: string) => void;
 }) {
-  const [windowMs, setWindowMs] = useState<number>(24 * 3600_000);
-  const [slug, setSlug] = useState('');
-  const [onlyStarred, setOnlyStarred] = useState(false);
+  const [includeZero, setIncludeZero] = useState(false);
   const { set: starSet } = useStars();
   const liveChanges = changesStore.use();
   const now = useNow(30_000);
+  const probCount = snap.problems.length;
+
+  const historyQuery = useQuery({
+    queryKey: ['ict-history'],
+    queryFn: fetchHistory,
+    staleTime: 30_000,
+  });
+
+  useEffect(() => {
+    clearUnreadAlerts();
+  }, []);
+
+  const windowMs = WINDOWS.find((w) => w.id === win)?.ms ?? 24 * 3600_000;
 
   const items = useMemo(() => {
-    const list = recentActivity(snap, windowMs, slug, now);
+    const list = recentActivity(snap, windowMs, slug, now, includeZero);
     return (onlyStarred ? list.filter((x) => starSet.has(x.teamKey)) : list).slice(0, 150);
-  }, [snap, windowMs, slug, onlyStarred, starSet, now]);
+  }, [snap, windowMs, slug, onlyStarred, starSet, now, includeZero]);
 
-  const filteredLive = useMemo(
-    () => (onlyStarred ? liveChanges.filter((c) => starSet.has(c.teamKey)) : liveChanges).slice(0, 30),
-    [liveChanges, onlyStarred, starSet],
-  );
+  // 合并本次会话实时推送事件 + 服务端持久化历史异动（按指纹去重并受时间窗/算子/关注过滤）
+  const mergedEvents = useMemo(() => {
+    const cutoff = now - windowMs;
+    const seen = new Set<string>();
+    const combined: LiveChange[] = [];
+    for (const c of [...liveChanges, ...(historyQuery.data?.events ?? [])]) {
+      if (c.detectedAt < cutoff) continue;
+      if (slug && c.boardId !== slug) continue;
+      if (onlyStarred && c.kind !== 'tbest' && !starSet.has(c.teamKey)) continue;
+      const key = `${c.kind}:${c.boardId}:${c.teamKey}:${Math.round(c.score * 100)}:${c.detail ?? ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      combined.push(c);
+      if (combined.length >= 40) break;
+    }
+    return combined.sort((a, b) => b.detectedAt - a.detectedAt);
+  }, [liveChanges, historyQuery.data?.events, now, windowMs, slug, onlyStarred, starSet]);
 
   return (
     <div className="space-y-4">
@@ -47,10 +87,10 @@ export function ActivityPanel({
         <div className="flex flex-wrap items-center gap-1.5">
           {WINDOWS.map((w) => (
             <button
-              key={w.ms}
+              key={w.id}
               type="button"
-              aria-pressed={windowMs === w.ms}
-              onClick={() => setWindowMs(w.ms)}
+              aria-pressed={win === w.id}
+              onClick={() => onWin(w.id)}
               className="editorial-btn px-2.5 py-1 text-xs"
             >
               {w.label}
@@ -61,11 +101,11 @@ export function ActivityPanel({
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={slug}
-            onChange={(e) => setSlug(e.target.value)}
+            onChange={(e) => onSlug(e.target.value)}
             className="editorial-input py-1 text-xs"
             aria-label="按算子筛选动态"
           >
-            <option value="">全部 10 道算子</option>
+            <option value="">全部 {probCount} 道算子</option>
             {snap.problems.map((p) => (
               <option key={p.meta.slug} value={p.meta.slug}>
                 {p.meta.title} (×{p.meta.difficulty})
@@ -75,23 +115,34 @@ export function ActivityPanel({
           <button
             type="button"
             aria-pressed={onlyStarred}
-            onClick={() => setOnlyStarred((v) => !v)}
+            onClick={() => onOnlyStarred(!onlyStarred)}
             className="editorial-btn px-2.5 py-1 text-xs"
           >
             仅看关注
           </button>
+          <button
+            type="button"
+            aria-pressed={includeZero}
+            onClick={() => setIncludeZero((v) => !v)}
+            className="editorial-btn px-2.5 py-1 text-xs"
+            title="默认仅统计得分 > 0 的有效通过成绩"
+          >
+            含 0 分尝试
+          </button>
         </div>
       </div>
 
-      {/* Live WebSocket Diffs (tbest shifts, crown changes & genuine submissions) */}
-      {filteredLive.length > 0 && (
+      {/* Persisted + Live Event Feed (tbest shifts, crown changes & top submissions) */}
+      {mergedEvents.length > 0 && (
         <section className="editorial-panel overflow-hidden">
-          <div className="flex items-center justify-between border-b border-[var(--rule)] px-4 py-2.5">
-            <span className="text-xs font-semibold text-[var(--signal)]">● 本次会话实时动态（{filteredLive.length}）</span>
-            <span className="text-[11px] text-[var(--ink-3)]">已过滤 tbest 被动重算噪音</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] px-4 py-2.5">
+            <span className="text-xs font-semibold text-[var(--signal)]">
+              ● 全站破纪录与榜首异动（{mergedEvents.length}）
+            </span>
+            <span className="text-[11px] text-[var(--ink-3)]">合并服务端持久化记录与实时推送，已过滤 tbest 被动掉分噪音</span>
           </div>
           <div className="divide-y divide-[var(--rule)]">
-            {filteredLive.map((c) => {
+            {mergedEvents.map((c) => {
               const delta = c.prevScore != null ? c.score - c.prevScore : null;
               const isTbest = c.kind === 'tbest';
               const isCrown = c.kind === 'crown';
@@ -124,7 +175,9 @@ export function ActivityPanel({
                         {delta > 0 ? `+${fmtScore(delta)}` : fmtScore(delta)}
                       </span>
                     )}
-                    <span className="text-[11px] text-[var(--ink-3)]">{timeAgo(c.detectedAt, now)}</span>
+                    <span className="text-[11px] text-[var(--ink-3)]" title={fmtTime(c.detectedAt, true)}>
+                      {timeAgo(c.detectedAt, now)}
+                    </span>
                   </div>
                 </div>
               );
@@ -137,9 +190,9 @@ export function ActivityPanel({
       <section className="editorial-panel overflow-hidden">
         <div className="flex items-center justify-between border-b border-[var(--rule)] px-4 py-2.5 text-xs text-[var(--ink-2)]">
           <span>
-            近期各题有效成绩刷新（共 <strong className="num text-[var(--ink)]">{items.length}</strong> 条）
+            近期各题{includeZero ? '提交' : '有效成绩'}刷新（共 <strong className="num text-[var(--ink)]">{items.length}</strong> 条）
           </span>
-          <span className="hidden text-[11px] text-[var(--ink-3)] sm:inline">按单题最新有效提交时刻倒序</span>
+          <span className="hidden text-[11px] text-[var(--ink-3)] sm:inline">按单题最新提交时刻倒序</span>
         </div>
         {!items.length ? (
           <EmptyState>所选时间窗口内暂无成绩刷新记录，可切到更长时间范围查看</EmptyState>
@@ -170,7 +223,9 @@ export function ActivityPanel({
                   <span className={item.isLeader ? 'font-bold text-[var(--signal)]' : 'text-[var(--ink-2)]'}>
                     #{item.rank} {item.isLeader ? '👑' : ''}
                   </span>
-                  <span className="font-semibold text-[var(--ink)]">{fmtScore(item.score)}</span>
+                  <span className={item.score > 0 ? 'font-semibold text-[var(--ink)]' : 'text-[var(--ink-3)]'}>
+                    {fmtScore(item.score)}
+                  </span>
                   <span className="text-[11px] text-[var(--ink-3)]" title={fmtTime(item.submittedAt, true)}>
                     {timeAgo(item.atMs, now)}
                   </span>
