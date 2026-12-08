@@ -275,3 +275,118 @@ export interface StreamHeartbeat {
   generatedAt: string;
   clients: number;
 }
+
+/** 持久化变动行为意图标签 */
+export type ChangeSignal =
+  | 'crown'
+  | 'sandbag'
+  | 'probe'
+  | 'restore'
+  | 'hidden_gain'
+  | 'visible_spike'
+  | 'pb'
+  | 'new'
+  | 'submit';
+
+/** 持久化全量单题变动记录（每队每题每次真实提交/状态切换/回撤/亮牌） */
+export interface ProblemChangeRecord {
+  id: number;
+  detectedAt: number;
+  teamKey: string;
+  teamName: string;
+  slug: string;
+  problemTitle: string;
+  difficulty: number;
+  rank: number;
+  prevRank: number | null;
+  score: number;
+  prevScore: number | null;
+  visibleEff: number | null;
+  prevVisibleEff: number | null;
+  estHid: number | null;
+  prevEstHid: number | null;
+  submitter: string;
+  status: string;
+  prevStatus: string | null;
+  submittedAt: string | null;
+  signal: ChangeSignal;
+  signalNote: string;
+  subsDelta: number;
+  casesUs: (number | null)[];
+}
+
+/** 每队每题观测到的历史峰值（用于识别藏后手 / 主动回撤） */
+export interface TeamProblemPeak {
+  teamKey: string;
+  teamName: string;
+  slug: string;
+  problemTitle: string;
+  difficulty: number;
+  peakScore: number;
+  peakEstHid: number | null;
+  peakVisibleEff: number | null;
+  peakRank: number | null;
+  peakAt: number;
+  peakSubmittedAt: string | null;
+  peakSubmitter: string;
+  peakCasesUs: (number | null)[];
+}
+
+/** 疑似藏分 / 异常回撤告警条目 */
+export interface SandbagAlert {
+  teamKey: string;
+  teamName: string;
+  totalRank: number;
+  totalScore: number;
+  slug: string;
+  problemTitle: string;
+  difficulty: number;
+  currentScore: number;
+  currentStatus: string;
+  peakScore: number | null;
+  peakEstHid: number | null;
+  peakAt: number | null;
+  dropPoints: number | null;
+  weightedDrop: number | null;
+  /** 'peak_drop' 表示观测到明确历史高分后回撤；'passed_now_zero' 表示官方 passCount 表明曾过题但当前为 0 分/异常状态 */
+  reason: 'peak_drop' | 'passed_now_zero';
+}
+
+/** 持久化队伍总榜变动记录 */
+export interface TotalChangeRecord {
+  id: number;
+  detectedAt: number;
+  teamKey: string;
+  teamName: string;
+  rank: number;
+  prevRank: number | null;
+  score: number;
+  prevScore: number | null;
+  weightedScore: number;
+  leaderBonus: number;
+  passCount: number;
+  submissionCount: number;
+  subsDelta: number;
+}
+
+/** /api/team/:key/history */
+export interface TeamHistoryPayload {
+  ok: true;
+  teamKey: string;
+  pollIntervalSec: number;
+  trackedSince: number | null;
+  peaks: TeamProblemPeak[];
+  totalChanges: TotalChangeRecord[];
+  problemChanges: ProblemChangeRecord[];
+}
+
+/** /api/changes */
+export interface ChangesPayload {
+  ok: true;
+  pollIntervalSec: number;
+  trackedSince: number | null;
+  totalRecorded: number;
+  peakTrackedCount: number;
+  changes: ProblemChangeRecord[];
+  sandbagAlerts: SandbagAlert[];
+}

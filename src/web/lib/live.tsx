@@ -31,7 +31,7 @@ export const changesStore = createStore<LiveChange[]>([]);
 export const CHANGE_TTL_MS = 30 * 60_000;
 
 const QUERY_KEY = ['ict-snapshot'];
-const MAX_WS_RETRIES = 3;
+const MAX_BACKOFF_MS = 30_000;
 
 type DecodedFrame = { kind: 'heartbeat'; hb: StreamHeartbeat } | { kind: 'snapshot'; snap: Snapshot };
 
@@ -51,7 +51,13 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const [stream, setStream] = useState<StreamState>('off');
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
+  const lastCheckedRef = useRef<number>(0);
   const forceNext = useRef(false);
+
+  const markChecked = useCallback((ts: number) => {
+    lastCheckedRef.current = ts;
+    setLastCheckedAt(ts);
+  }, []);
 
   const query = useQuery({
     queryKey: QUERY_KEY,
@@ -59,10 +65,15 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       const force = forceNext.current;
       forceNext.current = false;
       const res = await fetchSnapshot(force);
-      setLastCheckedAt(res.receivedAt);
+      markChecked(res.receivedAt);
       return res;
     },
-    refetchInterval: (q) => (stream === 'open' || q.state.data?.source === 'static' ? 60_000 : 30_000),
+    // 即使浏览器失焦 / 切后台也保持轮询兜底；WS 正常连接时降为 90s 安全兜底，断连时每 30s 轮询
+    refetchInterval: (q) => {
+      if (q.state.data?.source === 'static') return 60_000;
+      return stream === 'open' ? 90_000 : 30_000;
+    },
+    refetchIntervalInBackground: true,
     staleTime: 10_000,
     retry: 2,
     retryDelay: (n) => Math.min(8_000, 1_000 * 2 ** n),
@@ -82,22 +93,24 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       timer = undefined;
       if (disposed || ws) return;
       setStream('connecting');
-      ws = new WebSocket(wsUrl);
-      ws.binaryType = 'arraybuffer';
-      ws.onopen = () => {
+      const socket = new WebSocket(wsUrl);
+      ws = socket;
+      socket.binaryType = 'arraybuffer';
+      socket.onopen = () => {
+        if (ws !== socket) return;
         tries = 0;
         setStream('open');
       };
-      ws.onmessage = async (ev) => {
+      socket.onmessage = async (ev) => {
         try {
           const decoded = await decodeFrame(ev.data as ArrayBuffer | string);
           if (decoded.kind === 'heartbeat') {
-            setLastCheckedAt(decoded.hb.at);
+            markChecked(decoded.hb.at);
             return;
           }
           const snap = decoded.snap;
           const now = Date.now();
-          setLastCheckedAt(now);
+          markChecked(now);
           const cur = qc.getQueryData<SnapshotResult>(QUERY_KEY);
           if (cur && Date.parse(snap.generatedAt) < Date.parse(cur.snap.generatedAt)) return;
           qc.setQueryData<SnapshotResult>(QUERY_KEY, { snap, source: 'push', receivedAt: now });
@@ -105,41 +118,57 @@ export function LiveProvider({ children }: { children: ReactNode }) {
           console.warn('[stream] bad frame', err);
         }
       };
-      ws.onclose = () => {
-        ws = null;
+      socket.onclose = () => {
+        if (ws === socket) ws = null;
         if (disposed) return;
         setStream('off');
-        if (++tries <= MAX_WS_RETRIES) timer = setTimeout(connect, 2_000 * 2 ** tries);
+        // 不再永久放弃重连：采用有上限指数退避（1.5s → 3s → 6s → 12s → 24s → 30s），保证休眠/切网/失焦后自愈
+        tries += 1;
+        const delay = Math.min(MAX_BACKOFF_MS, 1_500 * 2 ** Math.min(tries - 1, 5));
+        clearTimeout(timer);
+        timer = setTimeout(connect, delay);
       };
-      ws.onerror = () => ws?.close();
+      socket.onerror = () => {
+        try {
+          socket.close();
+        } catch {
+          /* ignore */
+        }
+      };
     };
 
-    const onVis = () => {
-      if (document.visibilityState === 'hidden') {
+    const ensureConnected = (clearUnread: boolean) => {
+      if (clearUnread) clearUnreadAlerts();
+      // 浏览器切回前台 / 获得焦点 / 网络恢复时：若 WS 已断则立即重连，且若超过 40 秒未收到帧则立刻补拉一次
+      if (!ws) {
         clearTimeout(timer);
         timer = undefined;
-        const s = ws;
-        ws = null;
-        s?.close();
-        setStream('off');
-      } else {
-        clearUnreadAlerts();
-        if (!ws && !timer) {
-          tries = 0;
-          connect();
-        }
+        tries = 0;
+        connect();
+      }
+      if (lastCheckedRef.current > 0 && Date.now() - lastCheckedRef.current > 40_000) {
+        void qc.invalidateQueries({ queryKey: QUERY_KEY });
       }
     };
 
+    const onVis = () => {
+      if (document.visibilityState === 'visible') ensureConnected(true);
+      // 注意：切到 hidden / 失焦时不再主动断开 WS，让副屏挂机、后台标签页与盯盘提醒持续接收推送
+    };
+    const onFocus = () => ensureConnected(true);
+    const onOnline = () => ensureConnected(false);
+
     timer = setTimeout(connect, 0);
     document.addEventListener('visibilitychange', onVis, { signal: ac.signal });
+    window.addEventListener('focus', onFocus, { signal: ac.signal });
+    window.addEventListener('online', onOnline, { signal: ac.signal });
     return () => {
       disposed = true;
       clearTimeout(timer);
       ac.abort();
       ws?.close();
     };
-  }, [qc]);
+  }, [qc, markChecked]);
 
   const prevSnap = useRef<Snapshot | null>(null);
   const snap = query.data?.snap;

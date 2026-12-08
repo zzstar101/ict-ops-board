@@ -27,7 +27,7 @@
 | **盯住自己的队 / 对手 & 副屏提醒** | 点行首 ☆ 收藏置顶到对比条（满 2 队可一键 **PK**）；顶部可开启「盯盘提醒」，在关注队伍变动、榜首易主或 `tbest` 破纪录时提示 |
 | **提分诊断 · What-if 沙盘 · 队伍 PK** | 点击任意队名打开抽屉：可展开每题 5 用例实测耗时与队内成员分工，切到「提分沙盘」模拟调分后的新总分、榜首抢夺与预计名次，或切到「队伍横向 PK」与任意对手逐题对比 |
 | **看榜首争夺、区分度与历史走势** | 「榜首与提分分析」列出各题 `#1` / `#2` 分差、算子分位区分度与人均踩坑提交次数；「分数分布与走势」追踪分数线与 `tbest` 收敛曲线 |
-| **看刚刚谁刷分 / 谁刷新 `tbest`** | 「近期动态」合并服务端持久化的全站破纪录/易主事件与实时流，支持按时间窗、算子与关注筛选，过滤被动掉分与 0 分编译噪音 |
+| **看刚刚谁刷分 / 藏后手 / 做 Probe** | 「近期动态」内置 150s 全量行为追踪与「藏后手/异常回撤雷达」，自动标注 `藏分回撤 / 疑似 Probe / 亮牌恢复 / 隐藏突破 / 公开冲刺 / 夺冠`，并保留每队每题历史峰值 |
 | **导出表格 / 快捷键 / 分享视图** | 按 `/` 或 `⌘K` 速搜；「CSV」支持纯前端导出（含当前筛选结果与离线降级模式）；地址栏同步视图与弹窗状态，可直接复制分享 |
 
 ## 计分规则与动态 `tbest` 说明
@@ -46,7 +46,7 @@
   ```bash
   claude mcp add --transport http ict-ops-board https://ict-ops-board.zzstarwork.workers.dev/api/mcp
   ```
-- 提供 7 个只读工具：`ict_list_boards`、`ict_query_leaderboard`、`ict_get_team`、`ict_compare_teams`、`ict_analyze_cutoff`、`ict_analyze_problem`、`ict_recent_activity`。
+- 提供 8 个只读工具：`ict_list_boards`、`ict_query_leaderboard`、`ict_get_team`、`ict_compare_teams`、`ict_analyze_cutoff`、`ict_analyze_problem`、`ict_recent_activity`、`ict_team_history`。
 
 ## 架构与缓存设计
 

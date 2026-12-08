@@ -130,7 +130,7 @@ export function McpPage() {
             <li>「列出当前 10 道算子的榜首归属，哪道权重 ×3 的题冠亚军分差最小？」</li>
             <li>「看看 <code className="num text-[var(--ink)]">ConcatD</code> 前 5 名在 5 个公开用例上的实测耗时与 tbest 倍率。」</li>
             <li>「总榜前 50 名的分数线是多少？目前有多少支队伍已经全通？」</li>
-            <li>「过去 6 小时有哪些算子刷新了高分或出现了榜首易主 / tbest 破纪录？」</li>
+            <li>「过去 6 小时有哪些队伍在藏分回撤（sandbag）或做 Probe 探测？把 <code className="num text-[var(--ink)]">bakubaku</code> 最近的逐题变动历史列出来。」</li>
           </ul>
         </section>
       </main>

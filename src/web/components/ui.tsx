@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { ChangeSignal } from '../../shared/types.ts';
 
 export const cx = (...xs: (string | false | null | undefined)[]) => xs.filter(Boolean).join(' ');
 
@@ -85,4 +86,52 @@ export function StarButton({
 
 export function EmptyState({ children }: { children: ReactNode }) {
   return <div className="py-14 text-center text-sm text-[var(--ink-2)]">{children}</div>;
+}
+
+export const SIGNAL_META: Record<ChangeSignal, { label: string; tone: string }> = {
+  crown: {
+    label: '👑 夺冠',
+    tone: 'border-[var(--signal-border)] bg-[var(--signal-soft)] text-[var(--signal)] font-semibold',
+  },
+  sandbag: {
+    label: '藏分回撤',
+    tone: 'border-[var(--signal-border)] bg-[var(--signal-soft)] text-[var(--signal)] font-semibold',
+  },
+  probe: {
+    label: '疑似 Probe',
+    tone: 'border-[var(--gold-border)] bg-[var(--gold-soft)] text-[var(--gold)] font-semibold',
+  },
+  restore: {
+    label: '亮牌恢复',
+    tone: 'border-transparent bg-[var(--pass-soft)] text-[var(--pass)] font-semibold',
+  },
+  hidden_gain: {
+    label: '隐藏突破',
+    tone: 'border-transparent bg-[var(--pass-soft)] text-[var(--pass)] font-medium',
+  },
+  visible_spike: {
+    label: '公开冲刺',
+    tone: 'border-[var(--rule-strong)] bg-[var(--surface-muted)] text-[var(--ink)] font-medium',
+  },
+  pb: {
+    label: '刷新峰值',
+    tone: 'border-transparent bg-[var(--pass-soft)] text-[var(--pass)] font-medium',
+  },
+  new: {
+    label: '首次上榜',
+    tone: 'border-[var(--rule)] bg-[var(--paper)] text-[var(--ink-2)]',
+  },
+  submit: {
+    label: '常规提交',
+    tone: 'border-[var(--rule)] bg-[var(--surface-muted)] text-[var(--ink-2)]',
+  },
+};
+
+export function SignalBadge({ signal }: { signal: ChangeSignal }) {
+  const m = SIGNAL_META[signal] ?? SIGNAL_META.submit;
+  return (
+    <span className={cx('inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] leading-none', m.tone)}>
+      {m.label}
+    </span>
+  );
 }

@@ -1,4 +1,4 @@
-import type { HistoryPayload, HitEvent, Snapshot, StatsSummary } from '../../shared/types.ts';
+import type { ChangesPayload, HistoryPayload, HitEvent, Snapshot, StatsSummary, TeamHistoryPayload } from '../../shared/types.ts';
 import { API_BASE, IS_LOCAL, MODE, STATIC_SNAPSHOT_URL } from './config.ts';
 
 export type SnapshotSource = 'live' | 'push' | 'static';
@@ -73,6 +73,70 @@ export async function fetchHistory(): Promise<HistoryPayload> {
     return await getJson<HistoryPayload>(`${API_BASE}/api/history`, { cache: 'no-store' }, 10_000);
   } catch {
     return { ok: true, points: [], events: [] };
+  }
+}
+
+export async function fetchTeamHistory(
+  teamKey: string,
+  opts?: { slug?: string; limit?: number },
+): Promise<TeamHistoryPayload> {
+  const empty: TeamHistoryPayload = {
+    ok: true,
+    teamKey,
+    pollIntervalSec: 150,
+    trackedSince: null,
+    peaks: [],
+    totalChanges: [],
+    problemChanges: [],
+  };
+  if (MODE === 'pages' && !API_BASE) return empty;
+  const params = new URLSearchParams();
+  if (opts?.slug) params.set('slug', opts.slug);
+  if (opts?.limit) params.set('limit', String(opts.limit));
+  const qs = params.toString();
+  try {
+    return await getJson<TeamHistoryPayload>(
+      `${API_BASE}/api/team/${encodeURIComponent(teamKey)}/history${qs ? `?${qs}` : ''}`,
+      { cache: 'no-store' },
+      10_000,
+    );
+  } catch {
+    return empty;
+  }
+}
+
+export async function fetchRecentChanges(opts?: {
+  slug?: string;
+  team?: string;
+  signal?: string;
+  hours?: number;
+  limit?: number;
+}): Promise<ChangesPayload> {
+  const empty: ChangesPayload = {
+    ok: true,
+    pollIntervalSec: 150,
+    trackedSince: null,
+    totalRecorded: 0,
+    peakTrackedCount: 0,
+    changes: [],
+    sandbagAlerts: [],
+  };
+  if (MODE === 'pages' && !API_BASE) return empty;
+  const params = new URLSearchParams();
+  if (opts?.slug) params.set('slug', opts.slug);
+  if (opts?.team) params.set('team', opts.team);
+  if (opts?.signal) params.set('signal', opts.signal);
+  if (opts?.hours) params.set('hours', String(opts.hours));
+  if (opts?.limit) params.set('limit', String(opts.limit));
+  const qs = params.toString();
+  try {
+    return await getJson<ChangesPayload>(
+      `${API_BASE}/api/changes${qs ? `?${qs}` : ''}`,
+      { cache: 'no-store' },
+      10_000,
+    );
+  } catch {
+    return empty;
   }
 }
 

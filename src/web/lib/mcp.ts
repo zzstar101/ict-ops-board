@@ -41,7 +41,12 @@ export const MCP_TOOLS = [
   },
   {
     name: 'ict_recent_activity',
-    title: '近期刷分动态与破纪录事件',
-    desc: '查询近 N 小时各题有效成绩刷新（支持按算子/队伍筛选），并附带持久化的榜首易主与 tbest 破纪录事件。',
+    title: '近期刷分动态、藏分与 Probe 信号',
+    desc: '查询近 N 小时各题有效刷新与 150s 全量行为追踪流水（支持按 sandbag/probe/restore/hidden_gain 等信号筛选），并附带藏分回撤雷达。',
+  },
+  {
+    name: 'ict_team_history',
+    title: '单支队伍逐题变动历史与观测峰值',
+    desc: '查询任意队伍的每题历次提交、分数与 est_hid 变动、异常状态切换（RE/TLE/WA/CE）、历史最高峰值及总分排名轨迹。',
   },
 ] as const;

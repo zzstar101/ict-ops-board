@@ -168,16 +168,80 @@ describe('HTTP API, CSV & MCP integration', () => {
       ],
     };
     const gzBytes = Bun.gzipSync(JSON.stringify(snap)).buffer;
+    const teamHistoryFixture = {
+      ok: true as const,
+      teamKey: 'team-a',
+      pollIntervalSec: 150,
+      trackedSince: Date.parse('2026-11-25T08:00:00.000Z'),
+      peaks: [
+        {
+          teamKey: 'team-a',
+          teamName: '=bakubaku',
+          slug: 'concatd',
+          problemTitle: 'ConcatD',
+          difficulty: 3,
+          peakScore: 86.28,
+          peakEstHid: 84.9,
+          peakVisibleEff: 98.6,
+          peakRank: 1,
+          peakAt: Date.parse('2026-11-25T08:00:00.000Z'),
+          peakSubmittedAt: '2026-11-25T08:00:00.000Z',
+          peakSubmitter: 'dev1',
+          peakCasesUs: [3.55],
+        },
+      ],
+      totalChanges: [],
+      problemChanges: [
+        {
+          id: 1,
+          detectedAt: Date.parse('2026-11-25T08:30:00.000Z'),
+          teamKey: 'team-a',
+          teamName: '=bakubaku',
+          slug: 'concatd',
+          problemTitle: 'ConcatD',
+          difficulty: 3,
+          rank: 1,
+          prevRank: 2,
+          score: 86.28,
+          prevScore: 80,
+          visibleEff: 98.6,
+          prevVisibleEff: 95.0,
+          estHid: 84.9,
+          prevEstHid: 78.3,
+          submitter: 'dev1',
+          status: 'Pass',
+          prevStatus: 'Pass',
+          submittedAt: '2026-11-25T08:00:00.000Z',
+          signal: 'crown' as const,
+          signalNote: '80.00 → 86.28 夺得单题榜首',
+          subsDelta: 1,
+          casesUs: [3.55],
+        },
+      ],
+    };
+    const changesFixture = {
+      ok: true as const,
+      pollIntervalSec: 150,
+      trackedSince: Date.parse('2026-11-25T08:00:00.000Z'),
+      totalRecorded: 1,
+      peakTrackedCount: 2,
+      changes: teamHistoryFixture.problemChanges,
+      sandbagAlerts: [],
+    };
     const api = createApi({
       runtime: 'bun',
       pushIntervalMs: 30_000,
       snapshot: async () => ({ snap, via: 'fixture' }),
       snapshotGzip: async () => ({ gz: gzBytes, via: 'fixture-gz' }),
       history: async () => historyFixture,
+      teamHistory: async () => teamHistoryFixture,
+      recentChanges: async () => changesFixture,
       stats: () => ({ backend: stats, key: 'secret-key', ctx: { ua: 'Mozilla/5.0', ip: '1.2.3.4', geo: 'CN' } }),
       mcpSource: {
         getSnapshot: async () => snap,
         getHistory: async () => historyFixture,
+        getTeamHistory: async () => teamHistoryFixture,
+        getRecentChanges: async () => changesFixture,
         now: () => Date.parse('2026-11-25T09:01:00.000Z'),
       },
     });
@@ -202,6 +266,20 @@ describe('HTTP API, CSV & MCP integration', () => {
     expect(histBody.ok).toBe(true);
     expect(histBody.points).toHaveLength(1);
     expect(histBody.events).toHaveLength(1);
+
+    const teamHistRes = await api.request('/api/team/team-a/history');
+    expect(teamHistRes.status).toBe(200);
+    const teamHistBody = (await teamHistRes.json()) as any;
+    expect(teamHistBody.ok).toBe(true);
+    expect(teamHistBody.pollIntervalSec).toBe(150);
+    expect(teamHistBody.peaks).toHaveLength(1);
+    expect(teamHistBody.problemChanges).toHaveLength(1);
+
+    const changesRes = await api.request('/api/changes');
+    expect(changesRes.status).toBe(200);
+    const changesBody = (await changesRes.json()) as any;
+    expect(changesBody.ok).toBe(true);
+    expect(changesBody.changes).toHaveLength(1);
 
     // Stats unauthorized returns 404
     const unauth = await api.request('/api/stats');
@@ -233,6 +311,7 @@ describe('HTTP API, CSV & MCP integration', () => {
         'ict_list_boards',
         'ict_query_leaderboard',
         'ict_recent_activity',
+        'ict_team_history',
       ]);
 
       const listed = await client.callTool({ name: 'ict_list_boards', arguments: {} });
@@ -258,6 +337,13 @@ describe('HTTP API, CSV & MCP integration', () => {
       expect(actData.ok).toBe(true);
       expect(actData.submissions).toHaveLength(2);
       expect(actData.persistedEvents).toHaveLength(1);
+      expect(actData.trackedChanges).toHaveLength(1);
+
+      const thRes = await client.callTool({ name: 'ict_team_history', arguments: { team: '4871' } });
+      const thData = thRes.structuredContent as any;
+      expect(thData.ok).toBe(true);
+      expect(thData.peaks).toHaveLength(1);
+      expect(thData.problemChanges[0].signal).toBe('crown');
     } finally {
       await client.close();
     }

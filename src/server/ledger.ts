@@ -1,0 +1,853 @@
+// 全量队伍 × 全量题目行为追踪与历史峰值账本（SQLite 驱动，DO ctx.storage.sql 与 Bun bun:sqlite 共用）。
+//
+// 针对 CANNJudge ranking_submission_mode = "latest" 的特性：
+//   1. 记录每队每题每一次真实提交 / 状态切换 / 主动降分 / 亮牌恢复（跳过他人刷新 tbest 导致的被动掉分噪音）；
+//   2. 维护 team_problem_peaks 历史峰值表，捕捉「故意刷低分 / 交 RE/TLE/WA 藏后手」前的真实高分与 est_hid；
+//   3. 自动打标行为意图（sandbag / probe / restore / hidden_gain / visible_spike / crown / pb / new / submit）；
+//   4. 记录每轮总榜提交数增量（subs_delta），即便队伍在巡检间隔内快速试探并切回，也能捕捉提交爆发。
+import { visibleEfficiencyOf } from '../shared/insights.ts';
+import type {
+  ChangeSignal,
+  ChangesPayload,
+  ProblemChangeRecord,
+  ProblemRow,
+  SandbagAlert,
+  Snapshot,
+  TeamHistoryPayload,
+  TeamProblemPeak,
+  TotalChangeRecord,
+} from '../shared/types.ts';
+
+export type SqlParam = string | number | null | Uint8Array;
+
+export interface SqlDriver {
+  exec(sql: string, ...params: SqlParam[]): void;
+  query<T extends Record<string, unknown>>(sql: string, ...params: SqlParam[]): T[];
+}
+
+const MAX_PROBLEM_CHANGES = 120_000;
+const MAX_TOTAL_CHANGES = 60_000;
+
+const VALID_SIGNALS = new Set<ChangeSignal>([
+  'crown',
+  'sandbag',
+  'probe',
+  'restore',
+  'hidden_gain',
+  'visible_spike',
+  'pb',
+  'new',
+  'submit',
+]);
+
+interface ProblemChangeRowDb extends Record<string, unknown> {
+  id: number;
+  detected_at: number;
+  team_key: string;
+  team_name: string;
+  slug: string;
+  problem_title: string;
+  difficulty: number;
+  rank: number;
+  prev_rank: number | null;
+  score: number;
+  prev_score: number | null;
+  visible_eff: number | null;
+  prev_visible_eff: number | null;
+  est_hid: number | null;
+  prev_est_hid: number | null;
+  submitter: string;
+  status: string;
+  prev_status: string | null;
+  submitted_at: string | null;
+  signal: string;
+  signal_note: string;
+  subs_delta: number;
+  cases_json: string | null;
+}
+
+interface PeakRowDb extends Record<string, unknown> {
+  team_key: string;
+  slug: string;
+  team_name: string;
+  problem_title: string;
+  difficulty: number;
+  peak_score: number;
+  peak_est_hid: number | null;
+  peak_visible_eff: number | null;
+  peak_rank: number | null;
+  peak_at: number;
+  peak_submitted_at: string | null;
+  peak_submitter: string;
+  peak_cases_json: string | null;
+}
+
+interface TotalChangeRowDb extends Record<string, unknown> {
+  id: number;
+  detected_at: number;
+  team_key: string;
+  team_name: string;
+  rank: number;
+  prev_rank: number | null;
+  score: number;
+  prev_score: number | null;
+  weighted_score: number;
+  leader_bonus: number;
+  pass_count: number;
+  submission_count: number;
+  subs_delta: number;
+}
+
+function parseCasesJson(raw: string | null): (number | null)[] {
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.map((x) => (typeof x === 'number' && Number.isFinite(x) ? x : null)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function casesOf(row: ProblemRow): (number | null)[] {
+  return row.testcases.map((t) =>
+    t.time != null && t.time > 0 && (!t.status || t.status === 'Pass') ? t.time : null,
+  );
+}
+
+function casesChanged(a: (number | null)[], b: (number | null)[]): boolean {
+  if (a.length !== b.length) return true;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x == null && y == null) continue;
+    if (x == null || y == null) return true;
+    if (Math.abs(x - y) > 0.005) return true;
+  }
+  return false;
+}
+
+function mapProblemChange(r: ProblemChangeRowDb): ProblemChangeRecord {
+  const rawSig = String(r.signal) as ChangeSignal;
+  return {
+    id: Number(r.id),
+    detectedAt: Number(r.detected_at),
+    teamKey: String(r.team_key),
+    teamName: String(r.team_name),
+    slug: String(r.slug),
+    problemTitle: String(r.problem_title),
+    difficulty: Number(r.difficulty),
+    rank: Number(r.rank),
+    prevRank: r.prev_rank == null ? null : Number(r.prev_rank),
+    score: Number(r.score),
+    prevScore: r.prev_score == null ? null : Number(r.prev_score),
+    visibleEff: r.visible_eff == null ? null : Number(r.visible_eff),
+    prevVisibleEff: r.prev_visible_eff == null ? null : Number(r.prev_visible_eff),
+    estHid: r.est_hid == null ? null : Number(r.est_hid),
+    prevEstHid: r.prev_est_hid == null ? null : Number(r.prev_est_hid),
+    submitter: String(r.submitter || ''),
+    status: String(r.status || 'Pass'),
+    prevStatus: r.prev_status == null ? null : String(r.prev_status),
+    submittedAt: r.submitted_at == null ? null : String(r.submitted_at),
+    signal: VALID_SIGNALS.has(rawSig) ? rawSig : 'submit',
+    signalNote: String(r.signal_note || ''),
+    subsDelta: Number(r.subs_delta || 0),
+    casesUs: parseCasesJson(r.cases_json),
+  };
+}
+
+function mapPeak(r: PeakRowDb): TeamProblemPeak {
+  return {
+    teamKey: String(r.team_key),
+    teamName: String(r.team_name),
+    slug: String(r.slug),
+    problemTitle: String(r.problem_title),
+    difficulty: Number(r.difficulty),
+    peakScore: Number(r.peak_score),
+    peakEstHid: r.peak_est_hid == null ? null : Number(r.peak_est_hid),
+    peakVisibleEff: r.peak_visible_eff == null ? null : Number(r.peak_visible_eff),
+    peakRank: r.peak_rank == null ? null : Number(r.peak_rank),
+    peakAt: Number(r.peak_at),
+    peakSubmittedAt: r.peak_submitted_at == null ? null : String(r.peak_submitted_at),
+    peakSubmitter: String(r.peak_submitter || ''),
+    peakCasesUs: parseCasesJson(r.peak_cases_json),
+  };
+}
+
+function mapTotalChange(r: TotalChangeRowDb): TotalChangeRecord {
+  return {
+    id: Number(r.id),
+    detectedAt: Number(r.detected_at),
+    teamKey: String(r.team_key),
+    teamName: String(r.team_name),
+    rank: Number(r.rank),
+    prevRank: r.prev_rank == null ? null : Number(r.prev_rank),
+    score: Number(r.score),
+    prevScore: r.prev_score == null ? null : Number(r.prev_score),
+    weightedScore: Number(r.weighted_score),
+    leaderBonus: Number(r.leader_bonus),
+    passCount: Number(r.pass_count),
+    submissionCount: Number(r.submission_count),
+    subsDelta: Number(r.subs_delta || 0),
+  };
+}
+
+function shortSt(st: string): string {
+  const s = st.toLowerCase();
+  if (s.includes('compile')) return 'CE';
+  if (s.includes('wrong')) return 'WA';
+  if (s.includes('time')) return 'TLE';
+  if (s.includes('memory')) return 'MLE';
+  if (s.includes('runtime')) return 'RE';
+  return st;
+}
+
+/** 根据前后状态、得分、est_hid、公开均分与历史峰值推断客观可解释的行为意图标签 */
+export function classifySubmissionSignal(input: {
+  isNew: boolean;
+  wonCrown: boolean;
+  prevScore: number | null;
+  score: number;
+  prevStatus: string | null;
+  status: string;
+  prevVisibleEff: number | null;
+  visibleEff: number | null;
+  prevEstHid: number | null;
+  estHid: number | null;
+  prevPeakScore: number | null;
+  subsDelta: number;
+}): { signal: ChangeSignal; note: string } {
+  const {
+    isNew,
+    wonCrown,
+    prevScore,
+    score,
+    prevStatus,
+    status,
+    prevVisibleEff,
+    visibleEff,
+    prevEstHid,
+    estHid,
+    prevPeakScore,
+    subsDelta,
+  } = input;
+
+  const isFailed = score <= 0 || status !== 'Pass';
+  const wasFailed = prevScore != null && (prevScore <= 0 || (prevStatus != null && prevStatus !== 'Pass'));
+  const scoreDelta = prevScore != null ? Math.round((score - prevScore) * 100) / 100 : null;
+  const visDelta =
+    visibleEff != null && prevVisibleEff != null ? Math.round((visibleEff - prevVisibleEff) * 10) / 10 : null;
+  const hidDelta = estHid != null && prevEstHid != null ? Math.round((estHid - prevEstHid) * 100) / 100 : null;
+
+  if (wonCrown) {
+    return {
+      signal: 'crown',
+      note: prevScore != null ? `${prevScore.toFixed(2)} → ${score.toFixed(2)} 夺得单题榜首` : `首次上榜即夺冠 (${score.toFixed(2)})`,
+    };
+  }
+
+  if (isNew) {
+    if (isFailed) {
+      return { signal: 'probe', note: `首次试探提交：${shortSt(status)} (0 分)` };
+    }
+    return {
+      signal: 'new',
+      note: estHid != null ? `首次上榜 ${score.toFixed(2)}（估隐 ${estHid.toFixed(2)}）` : `首次上榜 ${score.toFixed(2)}`,
+    };
+  }
+
+  // 1) 高分主动回撤至 0 分/异常状态 或 主动大降分（典型藏后手 / 侧信道探测）
+  if (prevScore != null && prevScore >= 30 && isFailed) {
+    return {
+      signal: 'sandbag',
+      note: `Pass ${prevScore.toFixed(2)} → ${shortSt(status)} 0.00（疑藏后手或用 ${shortSt(status)} 探测）`,
+    };
+  }
+  if (prevScore != null && prevScore >= 30 && scoreDelta != null && scoreDelta <= -8) {
+    return {
+      signal: 'sandbag',
+      note: `${prevScore.toFixed(2)} → ${score.toFixed(2)}（主动回撤 ${scoreDelta.toFixed(2)}，疑藏后手）`,
+    };
+  }
+
+  // 2) 异常状态切换或 0 分连续探测（如 RE ↔ TLE ↔ WA 探测隐藏 shape / dtype）
+  if (isFailed) {
+    if (prevStatus && prevStatus !== status) {
+      return {
+        signal: 'probe',
+        note: `${shortSt(prevStatus)} → ${shortSt(status)}（状态切换探测${subsDelta > 1 ? `，本轮 +${subsDelta} 次提交` : ''}）`,
+      };
+    }
+    return {
+      signal: 'probe',
+      note: `持续 ${shortSt(status)} 探测${subsDelta > 1 ? `（本轮 +${subsDelta} 次提交）` : ''}`,
+    };
+  }
+
+  // 3) 从失败/低分大幅恢复高分（亮牌）
+  if ((wasFailed && score >= 40) || (scoreDelta != null && scoreDelta >= 12 && prevPeakScore != null && prevScore != null && prevScore < prevPeakScore - 8)) {
+    return {
+      signal: 'restore',
+      note: wasFailed
+        ? `从 ${shortSt(prevStatus || '0分')} 恢复至 ${score.toFixed(2)}${estHid != null ? `（估隐 ${estHid.toFixed(2)}）` : ''}`
+        : `从 ${prevScore!.toFixed(2)} 亮牌拉回至 ${score.toFixed(2)} (+${scoreDelta!.toFixed(2)})`,
+    };
+  }
+
+  // 4) 公开几乎没变但 est_hid 大幅波动 → 典型隐藏用例探测/分支调优
+  if (visDelta != null && hidDelta != null && Math.abs(visDelta) < 1.5 && Math.abs(hidDelta) >= 5) {
+    if (hidDelta < 0) {
+      return {
+        signal: 'probe',
+        note: `公开几乎不变 (${visDelta >= 0 ? '+' : ''}${visDelta.toFixed(1)}) 但估隐 ${hidDelta.toFixed(2)}（疑探隐藏用例）`,
+      };
+    }
+    return {
+      signal: 'hidden_gain',
+      note: `公开 ${visDelta >= 0 ? '+' : ''}${visDelta.toFixed(1)} · 估隐 +${hidDelta.toFixed(2)}（隐藏用例专项突破）`,
+    };
+  }
+
+  // 5) 隐藏用例显著提速 vs 公开用例专项冲刺
+  if (scoreDelta != null && scoreDelta > 0.2 && hidDelta != null && visDelta != null) {
+    if (hidDelta >= 1.5 && hidDelta > visDelta + 1.0) {
+      return {
+        signal: 'hidden_gain',
+        note: `估隐 +${hidDelta.toFixed(2)}（公开 ${visDelta >= 0 ? '+' : ''}${visDelta.toFixed(1)}），隐藏泛化显著增强`,
+      };
+    }
+    if (visDelta >= 2.0 && visDelta > hidDelta + 1.5) {
+      return {
+        signal: 'visible_spike',
+        note: `公开 +${visDelta.toFixed(1)}（估隐 ${hidDelta >= 0 ? '+' : ''}${hidDelta.toFixed(2)}），疑似主攻公开用例 / tbest`,
+      };
+    }
+  }
+
+  // 6) 刷新观测队史最高分
+  if (prevPeakScore != null && score > prevPeakScore + 0.05) {
+    return {
+      signal: 'pb',
+      note: `刷新历史峰值 ${prevPeakScore.toFixed(2)} → ${score.toFixed(2)} (+${(score - prevPeakScore).toFixed(2)})`,
+    };
+  }
+
+  // 7) 主动小幅降分 / 高频连交未创新高
+  if (scoreDelta != null && scoreDelta < -0.5) {
+    return {
+      signal: 'probe',
+      note: `${prevScore!.toFixed(2)} → ${score.toFixed(2)} (${scoreDelta.toFixed(2)}，疑似实验/探测提交)`,
+    };
+  }
+  if (subsDelta >= 3 && (scoreDelta == null || scoreDelta <= 0.05)) {
+    return {
+      signal: 'probe',
+      note: `本轮连交 +${subsDelta} 次未涨分（疑似调试或 Probe）`,
+    };
+  }
+
+  return {
+    signal: 'submit',
+    note:
+      scoreDelta != null && Math.abs(scoreDelta) >= 0.01
+        ? `${prevScore!.toFixed(2)} → ${score.toFixed(2)} (${scoreDelta > 0 ? `+${scoreDelta.toFixed(2)}` : scoreDelta.toFixed(2)})`
+        : `重交保持 ${score.toFixed(2)}`,
+  };
+}
+
+export class ChangeLedger {
+  private trackedSince: number | null = null;
+  private peakCache = new Map<string, number>();
+  private writesSincePrune = 0;
+
+  constructor(
+    private db: SqlDriver,
+    private pollIntervalSec = 150,
+  ) {
+    this.initSchema();
+  }
+
+  private initSchema() {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS ledger_meta (
+        k TEXT PRIMARY KEY,
+        v TEXT NOT NULL
+      )
+    `);
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS problem_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        detected_at INTEGER NOT NULL,
+        team_key TEXT NOT NULL,
+        team_name TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        problem_title TEXT NOT NULL,
+        difficulty INTEGER NOT NULL,
+        rank INTEGER NOT NULL,
+        prev_rank INTEGER,
+        score REAL NOT NULL,
+        prev_score REAL,
+        visible_eff REAL,
+        prev_visible_eff REAL,
+        est_hid REAL,
+        prev_est_hid REAL,
+        submitter TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'Pass',
+        prev_status TEXT,
+        submitted_at TEXT,
+        signal TEXT NOT NULL DEFAULT 'submit',
+        signal_note TEXT NOT NULL DEFAULT '',
+        subs_delta INTEGER NOT NULL DEFAULT 0,
+        cases_json TEXT
+      )
+    `);
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_pc_team_time ON problem_changes (team_key, detected_at DESC, id DESC)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_pc_slug_time ON problem_changes (slug, detected_at DESC, id DESC)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_pc_sig_time ON problem_changes (signal, detected_at DESC, id DESC)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_pc_time ON problem_changes (detected_at DESC, id DESC)');
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS team_problem_peaks (
+        team_key TEXT NOT NULL,
+        slug TEXT NOT NULL,
+        team_name TEXT NOT NULL,
+        problem_title TEXT NOT NULL,
+        difficulty INTEGER NOT NULL,
+        peak_score REAL NOT NULL,
+        peak_est_hid REAL,
+        peak_visible_eff REAL,
+        peak_rank INTEGER,
+        peak_at INTEGER NOT NULL,
+        peak_submitted_at TEXT,
+        peak_submitter TEXT NOT NULL DEFAULT '',
+        peak_cases_json TEXT,
+        PRIMARY KEY (team_key, slug)
+      )
+    `);
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_tpp_team ON team_problem_peaks (team_key)');
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS team_total_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        detected_at INTEGER NOT NULL,
+        team_key TEXT NOT NULL,
+        team_name TEXT NOT NULL,
+        rank INTEGER NOT NULL,
+        prev_rank INTEGER,
+        score REAL NOT NULL,
+        prev_score REAL,
+        weighted_score REAL NOT NULL,
+        leader_bonus INTEGER NOT NULL,
+        pass_count INTEGER NOT NULL,
+        submission_count INTEGER NOT NULL,
+        subs_delta INTEGER NOT NULL DEFAULT 0
+      )
+    `);
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_ttc_team_time ON team_total_changes (team_key, detected_at DESC, id DESC)');
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_ttc_time ON team_total_changes (detected_at DESC, id DESC)');
+
+    const row = this.db.query<{ v: string }>('SELECT v FROM ledger_meta WHERE k = ?', 'tracked_since')[0];
+    if (row) {
+      const n = Number(row.v);
+      this.trackedSince = Number.isFinite(n) ? n : null;
+    }
+
+    const peaks = this.db.query<{ team_key: string; slug: string; peak_score: number }>(
+      'SELECT team_key, slug, peak_score FROM team_problem_peaks',
+    );
+    for (const p of peaks) {
+      this.peakCache.set(`${p.team_key}:${p.slug}`, Number(p.peak_score));
+    }
+  }
+
+  markTracked(now = Date.now()) {
+    if (this.trackedSince != null) return;
+    this.trackedSince = now;
+    this.db.exec('INSERT OR IGNORE INTO ledger_meta (k, v) VALUES (?, ?)', 'tracked_since', String(now));
+  }
+
+  getTrackedSince(): number | null {
+    return this.trackedSince;
+  }
+
+  /** 将快照中超过历史峰值的每队每题成绩写入 team_problem_peaks（内存缓存命中时 0 写入） */
+  syncPeaks(snap: Snapshot, now = Date.now()): number {
+    this.markTracked(now);
+    let updated = 0;
+    for (const pb of snap.problems) {
+      const slug = pb.meta.slug;
+      const totalTc = pb.meta.totalTestcases;
+      for (const r of pb.rows) {
+        if (r.score <= 0 || (r.status && r.status !== 'Pass')) continue;
+        const pk = `${r.teamKey}:${slug}`;
+        const curPeak = this.peakCache.get(pk);
+        if (curPeak != null && r.score <= curPeak + 0.005) continue;
+        const eff = visibleEfficiencyOf(r, totalTc);
+        const cases = casesOf(r);
+        this.db.exec(
+          `INSERT INTO team_problem_peaks (
+            team_key, slug, team_name, problem_title, difficulty,
+            peak_score, peak_est_hid, peak_visible_eff, peak_rank,
+            peak_at, peak_submitted_at, peak_submitter, peak_cases_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(team_key, slug) DO UPDATE SET
+            team_name = excluded.team_name,
+            problem_title = excluded.problem_title,
+            difficulty = excluded.difficulty,
+            peak_score = excluded.peak_score,
+            peak_est_hid = excluded.peak_est_hid,
+            peak_visible_eff = excluded.peak_visible_eff,
+            peak_rank = excluded.peak_rank,
+            peak_at = excluded.peak_at,
+            peak_submitted_at = excluded.peak_submitted_at,
+            peak_submitter = excluded.peak_submitter,
+            peak_cases_json = excluded.peak_cases_json`,
+          r.teamKey,
+          slug,
+          r.name,
+          pb.meta.title,
+          pb.meta.difficulty,
+          r.score,
+          eff.estHid,
+          eff.visibleEffPct,
+          r.rank,
+          now,
+          r.submittedAt ?? null,
+          r.submitter || '',
+          JSON.stringify(cases),
+        );
+        this.peakCache.set(pk, r.score);
+        updated += 1;
+      }
+    }
+    return updated;
+  }
+
+  /** 对比前后两帧快照，持久化全量队伍的真实提交/藏分/Probe/总榜轨迹，并同步更新峰值表 */
+  recordDiff(prev: Snapshot, next: Snapshot, now = Date.now()): { problemChanges: number; totalChanges: number; peaksUpdated: number } {
+    this.markTracked(now);
+    // 先保证 prev 里的正分已有基线峰值，便于准确识别首次回撤
+    if (this.peakCache.size === 0) this.syncPeaks(prev, now);
+
+    const prevTotalMap = new Map(prev.total.rows.map((r) => [r.teamKey, r]));
+    const nextTotalMap = new Map(next.total.rows.map((r) => [r.teamKey, r]));
+    const subsDeltaByTeam = new Map<string, number>();
+    for (const [tk, nr] of nextTotalMap) {
+      const or = prevTotalMap.get(tk);
+      const d = or ? Math.max(0, nr.submissionCount - or.submissionCount) : nr.submissionCount;
+      if (d > 0) subsDeltaByTeam.set(tk, d);
+    }
+
+    let probCount = 0;
+    let totalCount = 0;
+    const prevProbMap = new Map(prev.problems.map((p) => [p.meta.slug, p]));
+    const changedTeams = new Set<string>();
+
+    for (const pb of next.problems) {
+      const oldPb = prevProbMap.get(pb.meta.slug);
+      if (!oldPb) continue;
+      const oldRows = new Map(oldPb.rows.map((r) => [r.teamKey, r]));
+      const totalTc = pb.meta.totalTestcases;
+
+      for (const r of pb.rows) {
+        const old = oldRows.get(r.teamKey);
+        const isCrownNow = r.rank === 1 && r.score > 0;
+        const wasCrown = Boolean(old && old.rank === 1 && old.score > 0);
+        const wonCrown = isCrownNow && !wasCrown;
+        const nextStatus = r.status ?? 'Pass';
+        const prevStatus = old ? (old.status ?? 'Pass') : null;
+        const nextCases = casesOf(r);
+        const prevCases = old ? casesOf(old) : [];
+
+        let shouldRecord = false;
+        if (!old) {
+          shouldRecord = true;
+        } else {
+          const submittedChanged = Boolean(r.submittedAt && r.submittedAt !== old.submittedAt);
+          const statusChanged = nextStatus !== prevStatus;
+          const timingChanged = casesChanged(nextCases, prevCases);
+          const scoreDelta = r.score - old.score;
+          // 跳过「submittedAt/状态/公开耗时都没变、仅分数被动下降」的 tbest 全场重算噪音
+          if (wonCrown || submittedChanged || statusChanged || timingChanged || scoreDelta > 0.005) {
+            shouldRecord = true;
+          }
+        }
+
+        if (!shouldRecord) continue;
+
+        const nextEff = visibleEfficiencyOf(r, totalTc);
+        const prevEff = old ? visibleEfficiencyOf(old, oldPb.meta.totalTestcases) : null;
+        const prevPeak = this.peakCache.get(`${r.teamKey}:${pb.meta.slug}`) ?? null;
+        const subsDelta = subsDeltaByTeam.get(r.teamKey) ?? 0;
+
+        const { signal, note } = classifySubmissionSignal({
+          isNew: !old,
+          wonCrown,
+          prevScore: old?.score ?? null,
+          score: r.score,
+          prevStatus,
+          status: nextStatus,
+          prevVisibleEff: prevEff?.visibleEffPct ?? null,
+          visibleEff: nextEff.visibleEffPct,
+          prevEstHid: prevEff?.estHid ?? null,
+          estHid: nextEff.estHid,
+          prevPeakScore: prevPeak,
+          subsDelta,
+        });
+
+        this.db.exec(
+          `INSERT INTO problem_changes (
+            detected_at, team_key, team_name, slug, problem_title, difficulty,
+            rank, prev_rank, score, prev_score, visible_eff, prev_visible_eff,
+            est_hid, prev_est_hid, submitter, status, prev_status, submitted_at,
+            signal, signal_note, subs_delta, cases_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          now,
+          r.teamKey,
+          r.name,
+          pb.meta.slug,
+          pb.meta.title,
+          pb.meta.difficulty,
+          r.rank,
+          old?.rank ?? null,
+          r.score,
+          old?.score ?? null,
+          nextEff.visibleEffPct,
+          prevEff?.visibleEffPct ?? null,
+          nextEff.estHid,
+          prevEff?.estHid ?? null,
+          r.submitter || '',
+          nextStatus,
+          prevStatus,
+          r.submittedAt ?? null,
+          signal,
+          note,
+          subsDelta,
+          JSON.stringify(nextCases),
+        );
+        probCount += 1;
+        changedTeams.add(r.teamKey);
+      }
+    }
+
+    // 总榜变动：包含所有真实提交（含提交数增量）、榜首变化或单题产生变动
+    for (const r of next.total.rows) {
+      const old = prevTotalMap.get(r.teamKey);
+      const subsDelta = old ? Math.max(0, r.submissionCount - old.submissionCount) : r.submissionCount;
+      if (!old) {
+        if (r.score <= 0) continue;
+      } else {
+        const didSubmit =
+          subsDelta > 0 ||
+          (r.latestSubmitAt != null && r.latestSubmitAt !== old.latestSubmitAt) ||
+          r.passCount !== old.passCount;
+        const crownSwung = r.leaderBonus !== old.leaderBonus;
+        const scoreRose = r.score - old.score > 0.05;
+        if (!didSubmit && !crownSwung && !scoreRose && !changedTeams.has(r.teamKey)) continue;
+      }
+
+      this.db.exec(
+        `INSERT INTO team_total_changes (
+          detected_at, team_key, team_name, rank, prev_rank, score, prev_score,
+          weighted_score, leader_bonus, pass_count, submission_count, subs_delta
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        now,
+        r.teamKey,
+        r.name,
+        r.rank,
+        old?.rank ?? null,
+        r.score,
+        old?.score ?? null,
+        r.weightedScore,
+        r.leaderBonus,
+        r.passCount,
+        r.submissionCount,
+        subsDelta,
+      );
+      totalCount += 1;
+    }
+
+    const peaksUpdated = this.syncPeaks(next, now);
+
+    this.writesSincePrune += probCount + totalCount;
+    if (this.writesSincePrune >= 500) {
+      this.writesSincePrune = 0;
+      this.prune();
+    }
+
+    return { problemChanges: probCount, totalChanges: totalCount, peaksUpdated };
+  }
+
+  private prune() {
+    this.db.exec(
+      `DELETE FROM problem_changes WHERE id NOT IN (
+        SELECT id FROM problem_changes ORDER BY id DESC LIMIT ?
+      )`,
+      MAX_PROBLEM_CHANGES,
+    );
+    this.db.exec(
+      `DELETE FROM team_total_changes WHERE id NOT IN (
+        SELECT id FROM team_total_changes ORDER BY id DESC LIMIT ?
+      )`,
+      MAX_TOTAL_CHANGES,
+    );
+  }
+
+  /** 结合当前快照 + 历史峰值表，识别正在藏后手或处于异常回撤/探测中的队伍 */
+  computeSandbagAlerts(snap: Snapshot, limit = 60): SandbagAlert[] {
+    const alerts: SandbagAlert[] = [];
+    const seen = new Set<string>();
+    const totalByKey = new Map(snap.total.rows.map((r) => [r.teamKey, r]));
+    const probBySlug = new Map(snap.problems.map((p) => [p.meta.slug, p]));
+
+    // 1) 明确观测到历史高分后主动大幅回撤（peak_score - current_score >= 5）
+    const peakRows = this.db.query<PeakRowDb>('SELECT * FROM team_problem_peaks');
+    for (const pr of peakRows) {
+      const pb = probBySlug.get(pr.slug);
+      const total = totalByKey.get(pr.team_key);
+      if (!pb || !total) continue;
+      const cell = total.problems[pr.slug];
+      const curScore = cell?.score ?? 0;
+      const curStatus = cell?.status ?? (curScore > 0 ? 'Pass' : '0分');
+      const drop = Math.round((Number(pr.peak_score) - curScore) * 100) / 100;
+      if (drop < 5) continue;
+      // 忽略小幅 tbest 引起的自然衰减（仅当当前非 Pass 或回撤 >= 12 分时判定疑似藏分）
+      if (curStatus === 'Pass' && drop < 12) continue;
+
+      const key = `${pr.team_key}:${pr.slug}`;
+      seen.add(key);
+      alerts.push({
+        teamKey: total.teamKey,
+        teamName: total.name,
+        totalRank: total.rank,
+        totalScore: total.score,
+        slug: pr.slug,
+        problemTitle: pb.meta.title,
+        difficulty: pb.meta.difficulty,
+        currentScore: curScore,
+        currentStatus: curStatus,
+        peakScore: Number(pr.peak_score),
+        peakEstHid: pr.peak_est_hid == null ? null : Number(pr.peak_est_hid),
+        peakAt: Number(pr.peak_at),
+        dropPoints: drop,
+        weightedDrop: Math.round(drop * pb.meta.difficulty * 100) / 100,
+        reason: 'peak_drop',
+      });
+    }
+
+    // 2) 官方 passCount > 当前有效正分题数：说明该队曾经通过，但最新提交为 0 分 / RE / TLE / WA / CE
+    for (const total of snap.total.rows) {
+      const posCount = Object.values(total.problems).filter((c) => c.score > 0).length;
+      if (total.passCount <= posCount) continue;
+      for (const pb of snap.problems) {
+        const cell = total.problems[pb.meta.slug];
+        if (!cell || cell.score > 0) continue;
+        const key = `${total.teamKey}:${pb.meta.slug}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        alerts.push({
+          teamKey: total.teamKey,
+          teamName: total.name,
+          totalRank: total.rank,
+          totalScore: total.score,
+          slug: pb.meta.slug,
+          problemTitle: pb.meta.title,
+          difficulty: pb.meta.difficulty,
+          currentScore: 0,
+          currentStatus: cell.status ?? '0分',
+          peakScore: null,
+          peakEstHid: null,
+          peakAt: null,
+          dropPoints: null,
+          weightedDrop: null,
+          reason: 'passed_now_zero',
+        });
+      }
+    }
+
+    return alerts
+      .sort((a, b) => {
+        if (a.reason !== b.reason) return a.reason === 'peak_drop' ? -1 : 1;
+        if (a.weightedDrop != null && b.weightedDrop != null && Math.abs(b.weightedDrop - a.weightedDrop) > 0.1) {
+          return b.weightedDrop - a.weightedDrop;
+        }
+        return a.totalRank - b.totalRank;
+      })
+      .slice(0, limit);
+  }
+
+  getTeamHistory(teamKey: string, { slug = '', limit = 120 } = {}): TeamHistoryPayload {
+    const cleanLimit = Math.max(1, Math.min(300, Math.floor(limit)));
+    const probRows = slug
+      ? this.db.query<ProblemChangeRowDb>(
+          `SELECT * FROM problem_changes WHERE team_key = ? AND slug = ? ORDER BY detected_at DESC, id DESC LIMIT ?`,
+          teamKey,
+          slug,
+          cleanLimit,
+        )
+      : this.db.query<ProblemChangeRowDb>(
+          `SELECT * FROM problem_changes WHERE team_key = ? ORDER BY detected_at DESC, id DESC LIMIT ?`,
+          teamKey,
+          cleanLimit,
+        );
+    const totalRows = this.db.query<TotalChangeRowDb>(
+      `SELECT * FROM team_total_changes WHERE team_key = ? ORDER BY detected_at DESC, id DESC LIMIT ?`,
+      teamKey,
+      cleanLimit,
+    );
+    const peakRows = this.db.query<PeakRowDb>(
+      `SELECT * FROM team_problem_peaks WHERE team_key = ? ORDER BY difficulty DESC, slug ASC`,
+      teamKey,
+    );
+    return {
+      ok: true,
+      teamKey,
+      pollIntervalSec: this.pollIntervalSec,
+      trackedSince: this.trackedSince,
+      peaks: peakRows.map(mapPeak),
+      totalChanges: totalRows.map(mapTotalChange),
+      problemChanges: probRows.map(mapProblemChange),
+    };
+  }
+
+  getRecentChanges(
+    snap: Snapshot | null,
+    { slug = '', teamKey = '', signal = '', limit = 120, sinceMs = 0 } = {},
+  ): ChangesPayload {
+    const cleanLimit = Math.max(1, Math.min(300, Math.floor(limit)));
+    const where: string[] = [];
+    const params: SqlParam[] = [];
+    if (slug) {
+      where.push('slug = ?');
+      params.push(slug);
+    }
+    if (teamKey) {
+      where.push('team_key = ?');
+      params.push(teamKey);
+    }
+    if (signal && VALID_SIGNALS.has(signal as ChangeSignal)) {
+      where.push('signal = ?');
+      params.push(signal);
+    }
+    if (sinceMs > 0) {
+      where.push('detected_at >= ?');
+      params.push(sinceMs);
+    }
+    const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const rows = this.db.query<ProblemChangeRowDb>(
+      `SELECT * FROM problem_changes ${clause} ORDER BY detected_at DESC, id DESC LIMIT ?`,
+      ...params,
+      cleanLimit,
+    );
+    const cnt = this.db.query<{ c: number }>('SELECT COUNT(*) AS c FROM problem_changes')[0]?.c ?? 0;
+    const sandbagAlerts = snap ? this.computeSandbagAlerts(snap) : [];
+    return {
+      ok: true,
+      pollIntervalSec: this.pollIntervalSec,
+      trackedSince: this.trackedSince,
+      totalRecorded: Number(cnt),
+      peakTrackedCount: this.peakCache.size,
+      changes: rows.map(mapProblemChange),
+      sandbagAlerts,
+    };
+  }
+}

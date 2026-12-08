@@ -12,7 +12,7 @@ export type Tab = (typeof TABS)[number];
 export const TOTAL_FILTERS = ['all', 'full', 'leaders', 'starred'] as const;
 export type TotalFilterParam = (typeof TOTAL_FILTERS)[number];
 
-export const TEAM_PANELS = ['diag', 'sim', 'pk'] as const;
+export const TEAM_PANELS = ['diag', 'sim', 'pk', 'hist'] as const;
 export type TeamPanel = (typeof TEAM_PANELS)[number];
 
 export const ACTIVITY_WINDOWS = ['1h', '6h', '24h', '7d'] as const;

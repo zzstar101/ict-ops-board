@@ -1,4 +1,4 @@
-// 公开只读 MCP 工具：7 个有界、免认证的查榜与分析工具。
+// 公开只读 MCP 工具：8 个有界、免认证的查榜、行为追踪与分析工具。
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import {
@@ -14,12 +14,20 @@ import {
   visibleCaseLeaders,
   visibleEfficiencyOf,
 } from '../shared/insights.ts';
-import type { HistoryPayload, Snapshot } from '../shared/types.ts';
+import type { ChangesPayload, HistoryPayload, Snapshot, TeamHistoryPayload } from '../shared/types.ts';
 import { getSnapshot } from './upstream.ts';
 
 export interface McpDataSource {
   getSnapshot(): Promise<Snapshot>;
   getHistory?(): Promise<HistoryPayload>;
+  getTeamHistory?(teamKey: string, opts?: { slug?: string; limit?: number }): Promise<TeamHistoryPayload>;
+  getRecentChanges?(opts?: {
+    slug?: string;
+    teamKey?: string;
+    signal?: string;
+    limit?: number;
+    sinceMs?: number;
+  }): Promise<ChangesPayload>;
   now?(): number;
 }
 
@@ -473,13 +481,17 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
   server.registerTool(
     'ict_recent_activity',
     {
-      title: '查询近期刷分动态与破纪录事件',
-      description: '查询指定小时数内各题最新有效成绩刷新（可按算子或队伍筛选），并附带服务端持久化的榜首易主与 tbest 破纪录事件流。',
+      title: '查询近期刷分动态、藏分回撤与 Probe 探测信号',
+      description: '查询指定小时数内各题有效成绩刷新与 150s 全量行为追踪记录（支持按算子、队伍与行为信号 sandbag/probe/restore/hidden_gain/visible_spike/crown/pb 筛选），并附带疑似藏分/异常回撤告警列表。',
       inputSchema: z
         .object({
           hours: z.number().min(0.5).max(168).default(24).describe('时间窗口（小时，0.5..168，默认 24）'),
           boardId: z.string().trim().max(60).optional().describe('可选算子 slug 过滤'),
           team: teamIdSchema.optional().describe('可选队伍过滤'),
+          signal: z
+            .enum(['crown', 'sandbag', 'probe', 'restore', 'hidden_gain', 'visible_spike', 'pb', 'new', 'submit'])
+            .optional()
+            .describe('可选行为意图信号过滤，例如 sandbag（藏分回撤）或 probe（探测）'),
           limit: z.number().int().min(1).max(100).default(30),
         })
         .strict(),
@@ -502,20 +514,89 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
         let items = recentActivity(snap, windowMs, slugFilter, at, false);
         if (teamKey) items = items.filter((x) => x.teamKey === teamKey);
 
-        const hist = source.getHistory ? await source.getHistory().catch(() => null) : null;
         const cutoffMs = at - windowMs;
+        const hist = source.getHistory ? await source.getHistory().catch(() => null) : null;
         let events = (hist?.events ?? []).filter((e) => e.detectedAt >= cutoffMs);
         if (slugFilter) events = events.filter((e) => e.boardId === slugFilter);
         if (teamKey) events = events.filter((e) => e.teamKey === teamKey);
 
+        const ledgerRes = source.getRecentChanges
+          ? await source
+              .getRecentChanges({
+                slug: slugFilter,
+                teamKey: teamKey ?? '',
+                signal: args.signal ?? '',
+                limit: args.limit,
+                sinceMs: cutoffMs,
+              })
+              .catch(() => null)
+          : null;
+
         return {
           ok: true,
-          status: items.length || events.length ? 'ok' : 'empty',
+          status: items.length || events.length || (ledgerRes?.changes.length ?? 0) ? 'ok' : 'empty',
           hours: args.hours,
           meta: buildMeta(snap.total.fetchedAt, snap.total.stale, snap.total.error, at, snap.generatedAt),
+          pollIntervalSec: ledgerRes?.pollIntervalSec ?? 150,
+          trackedSince: safeIso(ledgerRes?.trackedSince),
           totalSubmissions: items.length,
           submissions: items.slice(0, args.limit),
+          trackedChanges: ledgerRes?.changes ?? [],
+          sandbagAlerts: (ledgerRes?.sandbagAlerts ?? []).slice(0, 30),
           persistedEvents: events.slice(0, 30),
+        };
+      }),
+  );
+
+  server.registerTool(
+    'ict_team_history',
+    {
+      title: '查询单支队伍的逐题变动历史、历史峰值与行为意图',
+      description: '查询指定队伍被服务端（每 150 秒全量巡检）记录的每道算子历次提交、分数与 est_hid 变动、异常状态切换（RE/TLE/WA/CE）、历史最高峰值（识别藏后手）及总分排名轨迹。',
+      inputSchema: z
+        .object({
+          team: teamIdSchema,
+          boardId: z.string().trim().max(60).optional().describe('可选算子 slug，仅看该题变动'),
+          limit: z.number().int().min(1).max(100).default(40),
+        })
+        .strict(),
+      outputSchema,
+      annotations,
+    },
+    (args) =>
+      run(async () => {
+        const snap = await source.getSnapshot();
+        const at = now();
+        const teamKey = findTeamKey(snap, args.team);
+        if (!teamKey) return { ok: false, status: 'not_found', team: args.team, message: '未找到该队伍' };
+        const slugFilter = args.boardId ? args.boardId.toLowerCase() : '';
+        if (slugFilter && !snap.problems.some((p) => p.meta.slug === slugFilter)) {
+          return { ok: false, status: 'not_found', boardId: args.boardId, message: '未找到该算子题' };
+        }
+        const total = snap.total.rows.find((r) => r.teamKey === teamKey) ?? null;
+        const hist = source.getTeamHistory
+          ? await source.getTeamHistory(teamKey, { slug: slugFilter, limit: args.limit })
+          : {
+              ok: true as const,
+              teamKey,
+              pollIntervalSec: 150,
+              trackedSince: null,
+              peaks: [],
+              totalChanges: [],
+              problemChanges: [],
+            };
+        const peakWeighted = hist.peaks.reduce((s, p) => s + p.peakScore * p.difficulty, 0);
+        return {
+          ok: true,
+          status: 'ok',
+          meta: buildMeta(snap.total.fetchedAt, snap.total.stale, snap.total.error, at, snap.generatedAt),
+          team: total ? { teamKey: total.teamKey, name: total.name, rank: total.rank, score: total.score, passCount: total.passCount, submissionCount: total.submissionCount } : { teamKey },
+          pollIntervalSec: hist.pollIntervalSec,
+          trackedSince: safeIso(hist.trackedSince),
+          observedPeakWeightedScore: Math.round(peakWeighted * 100) / 100,
+          peaks: hist.peaks,
+          totalChanges: hist.totalChanges,
+          problemChanges: hist.problemChanges,
         };
       }),
   );

@@ -98,6 +98,14 @@ export function BoardPage() {
     [setSearch],
   );
 
+  const openTeamHistory = useCallback(
+    (key: string) => {
+      hit({ k: 'team', t: key.slice(0, 24) });
+      setSearch({ team: key, panel: 'hist' }, false);
+    },
+    [setSearch],
+  );
+
   const openCompare = useCallback(
     (keyA: string, keyB: string) => {
       hit({ k: 'team', t: keyA.slice(0, 24) });
@@ -223,6 +231,7 @@ export function BoardPage() {
                 onSlug={(s) => setSearch({ aop: s || undefined })}
                 onOnlyStarred={(v) => setSearch({ starred: v ? '1' : undefined })}
                 onOpenTeam={openTeam}
+                onOpenTeamHistory={openTeamHistory}
                 onPickProblem={pickProblem}
               />
             )}

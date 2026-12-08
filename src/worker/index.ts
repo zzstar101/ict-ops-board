@@ -1,14 +1,13 @@
-// Cloudflare Worker：静态资源（dist/client）+ 同源 API（Hono）+ 推送中枢 / 全局热缓存 / 轻量历史 / 访问统计（Durable Objects）
+// Cloudflare Worker：静态资源（dist/client）+ 同源 API（Hono）+ 推送中枢 / 全局热缓存 / 150s 全量行为追踪 / 访问统计（Durable Objects）
 //
-// 缓存与省流链路：
-//   1. POP 边缘 Cache API（ict.nerv-base.com）：30 秒新鲜（HIT），300 秒内 SWR 后台刷新（STALE），按 Accept-Encoding 分键
-//   2. 全局 Durable Object（BoardHub）：所有 POP 与 workers.dev 共享持久化 gzip 快照 + single-flight + 内容指纹去重：
-//      - 榜单无实质变动时跳过 685KB KV 落盘，仅发 ~75B JSON 心跳帧；
-//      - 榜单变动时增量记录 crown / tbest / Top30 事件流与轻量历史采样点（/api/history）；
-//      - /api/snapshot 支持客户端 gzip 时直接透传 DO 里的预压缩字节，避免 Worker 二次反序列化 + 重序列化 2.75MB JSON。
+// 采样与推送机制：
+//   - 有 WebSocket 客户端在线时：每 30 秒抓取并按内容指纹去重推送（无变动发 ~75B 心跳帧）；
+//   - 无客户端在线时：DO Alarm 自动切为每 150 秒持续巡检（外加每 5 分钟 Cron 看门狗保活），7×24 捕捉每队每题的藏分、Probe、亮牌与总榜变动；
+//   - 所有真实变动与每队每题历史峰值落盘到 DO 原生 SQLite（ChangeLedger），支持 /api/team/:key/history 与 /api/changes。
 import { DurableObject } from 'cloudflare:workers';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { createApi, isForce } from '../server/app.ts';
+import { ChangeLedger, type SqlDriver } from '../server/ledger.ts';
 import { configure, errMsg, getConfig, getSnapshot } from '../server/upstream.ts';
 import type { HitContext } from '../server/visits.ts';
 import { VisitStats, type KV } from '../server/visits.ts';
@@ -20,6 +19,7 @@ import {
 } from '../shared/history.ts';
 import { diffSnapshots } from '../shared/insights.ts';
 import type {
+  ChangesPayload,
   HistoryPayload,
   HistoryPoint,
   HitEvent,
@@ -28,6 +28,7 @@ import type {
   Snapshot,
   StatsSummary,
   StreamHeartbeat,
+  TeamHistoryPayload,
 } from '../shared/types.ts';
 
 export type Env = Cloudflare.Env & {
@@ -42,11 +43,11 @@ type HonoEnv = { Bindings: Env };
 
 const TTL_SECONDS = 30;
 const STALE_SECONDS = 300;
-const CACHE_VERSION = '3';
+const CACHE_VERSION = '4';
 const PUSH_INTERVAL_MS = 30_000;
+const IDLE_POLL_INTERVAL_MS = 150_000;
 const HUB_FRESH_MS = 30_000;
 const HUB_STALE_MS = 300_000;
-const HUB_WS_MAX_AGE_MS = PUSH_INTERVAL_MS * 3;
 
 async function gzip(text: string): Promise<ArrayBuffer> {
   const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
@@ -76,6 +77,7 @@ export class BoardHub extends DurableObject<Env> {
   private lastSnap: Snapshot | null = null;
   private points: HistoryPoint[] = [];
   private events: PersistedEvent[] = [];
+  private ledger: ChangeLedger;
   /** 同一时刻全局只跑一次上游抓取，避免多机房并发打爆上游 */
   private inflight: Promise<HubCacheEntry> | null = null;
 
@@ -95,22 +97,44 @@ export class BoardHub extends DurableObject<Env> {
     this.lastPush = kv.get<number>('lastPush') ?? null;
     this.points = kv.get<HistoryPoint[]>('history') ?? [];
     this.events = kv.get<PersistedEvent[]>('events') ?? [];
+
+    const sqlDriver: SqlDriver = {
+      exec: (sql, ...params) => {
+        ctx.storage.sql.exec(sql, ...params);
+      },
+      query: <T extends Record<string, unknown>>(sql: string, ...params: unknown[]) =>
+        ctx.storage.sql.exec(sql, ...params).toArray() as unknown as T[],
+    };
+    this.ledger = new ChangeLedger(sqlDriver, IDLE_POLL_INTERVAL_MS / 1000);
   }
 
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get('Upgrade') !== 'websocket') return Response.json({ error: 'expected websocket' }, { status: 426 });
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
+    if (this.gz) server.send(this.gz);
     const freshAge = Date.now() - Math.max(this.at, this.checkedAt);
-    const fresh = Boolean(this.gz && freshAge < HUB_WS_MAX_AGE_MS);
-    if (fresh) server.send(this.gz!);
-    await this.arm(fresh && freshAge < PUSH_INTERVAL_MS ? PUSH_INTERVAL_MS : 300);
+    // 有 WS 在线后立即把巡检节奏拉快到 30s（若当前数据已过 30s 则 300ms 后立抓）
+    await this.setNextAlarm(freshAge < PUSH_INTERVAL_MS ? PUSH_INTERVAL_MS : 300, true);
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** RPC：读取 DO 里最近一次持久化快照（毫秒级返回，不触发上游抓取） */
+  /** RPC：读取 DO 里最近一次持久化快照（毫秒级返回，并确保后台 150s 巡检闹钟已挂起） */
   async latest(): Promise<HubCacheEntry | null> {
+    await this.ensureAlarmArmed();
     return this.gz ? { gz: this.gz, at: this.at, checkedAt: this.checkedAt } : null;
+  }
+
+  /** RPC：Cron 看门狗保活——若闹钟丢失则立即补挂 150s 巡检，超期时顺便触发一次刷新 */
+  async ensurePolling(): Promise<{ armed: boolean; nextAlarm: number | null; lastCheckedAt: number }> {
+    const now = Date.now();
+    const staleMs = now - Math.max(this.at, this.checkedAt);
+    if (!this.gz || staleMs >= IDLE_POLL_INTERVAL_MS - 5_000) {
+      await this.refresh(true).catch((err) => console.warn('[hub] cron refresh failed:', errMsg(err)));
+    }
+    await this.ensureAlarmArmed();
+    const nextAlarm = await this.ctx.storage.getAlarm();
+    return { armed: nextAlarm != null, nextAlarm, lastCheckedAt: this.checkedAt };
   }
 
   /** RPC：读取持久化的历史分数线 / tbest 趋势与全站异动事件 */
@@ -118,8 +142,26 @@ export class BoardHub extends DurableObject<Env> {
     return { ok: true, points: this.points, events: this.events };
   }
 
+  /** RPC：读取单支队伍的全量变动历史、行为标签与历史峰值 */
+  async teamHistory(teamKey: string, opts?: { slug?: string; limit?: number }): Promise<TeamHistoryPayload> {
+    return this.ledger.getTeamHistory(teamKey, opts);
+  }
+
+  /** RPC：读取全量队伍变动流水 + 当前藏分/异常回撤告警 */
+  async recentChanges(opts?: {
+    slug?: string;
+    teamKey?: string;
+    signal?: string;
+    limit?: number;
+    sinceMs?: number;
+  }): Promise<ChangesPayload> {
+    const snap = this.lastSnap ?? (this.gz ? await gunzipJson<Snapshot>(this.gz).catch(() => null) : null);
+    return this.ledger.getRecentChanges(snap, opts);
+  }
+
   /** RPC：全局 single-flight 刷新并广播；非强制且仍在新鲜期内直接返回热缓存 */
   async refresh(force = false): Promise<HubCacheEntry> {
+    await this.ensureAlarmArmed();
     if (!force && this.gz && Date.now() - Math.max(this.at, this.checkedAt) < HUB_FRESH_MS) {
       return { gz: this.gz, at: this.at, checkedAt: this.checkedAt };
     }
@@ -138,12 +180,17 @@ export class BoardHub extends DurableObject<Env> {
     const nextDigest = computeSnapshotDigest(snap);
     const kv = this.ctx.storage.kv;
 
-    // 定期追加轻量历史点（即便榜单无变化，跨天或满 30 分钟也补录一次平滑曲线）
+    // 定期追加轻量全局历史点
     const nextPoint = extractHistoryPoint(snap, now);
     const nextPoints = appendHistoryPoint(this.points, nextPoint);
     if (nextPoints !== this.points) {
       this.points = nextPoints;
       kv.put('history', this.points);
+    }
+
+    // 首次升级或空账本时，先初始化当前峰值基线（仅一次）
+    if (this.ledger.getTrackedSince() == null) {
+      this.ledger.syncPeaks(snap, now);
     }
 
     // 内容无实质变动：免 685KB DO 写入、免 685KB WS 广播，仅发轻量心跳帧
@@ -168,14 +215,17 @@ export class BoardHub extends DurableObject<Env> {
       return { gz: this.gz, at: this.at, checkedAt: this.checkedAt };
     }
 
-    // 有变化：计算 diff 并沉淀 crown / tbest / 高排名刷分事件
+    // 有变化：计算全量变动落 SQLite 账本 + 更新峰值表 + 沉淀全站异动流
     const prevSnap = this.lastSnap ?? (this.gz ? await gunzipJson<Snapshot>(this.gz).catch(() => null) : null);
     if (prevSnap) {
+      this.ledger.recordDiff(prevSnap, snap, now);
       const diffs = diffSnapshots(prevSnap, snap, now);
       if (diffs.length) {
         this.events = mergeHistoryEvents(this.events, diffs, { now });
         kv.put('events', this.events);
       }
+    } else {
+      this.ledger.syncPeaks(snap, now);
     }
 
     const payload = sockets.length > 0 ? { ...snap, push: { intervalMs: PUSH_INTERVAL_MS, clients: sockets.length } } : snap;
@@ -207,20 +257,32 @@ export class BoardHub extends DurableObject<Env> {
     return { sockets: this.ctx.getWebSockets().length, lastPush: this.lastPush, intervalMs: PUSH_INTERVAL_MS };
   }
 
-  private async arm(delay: number) {
+  private async setNextAlarm(delayMs: number, shortenOnly = false) {
+    const target = Date.now() + delayMs;
+    if (shortenOnly) {
+      const cur = await this.ctx.storage.getAlarm();
+      if (cur != null && cur <= target + 1_000) return;
+    }
+    await this.ctx.storage.setAlarm(target);
+  }
+
+  private async ensureAlarmArmed() {
     const cur = await this.ctx.storage.getAlarm();
-    if (cur == null) await this.ctx.storage.setAlarm(Date.now() + delay);
+    const desired = this.ctx.getWebSockets().length > 0 ? PUSH_INTERVAL_MS : IDLE_POLL_INTERVAL_MS;
+    if (cur == null || cur > Date.now() + desired + 15_000) {
+      await this.ctx.storage.setAlarm(Date.now() + desired);
+    }
   }
 
   override async alarm() {
-    const sockets = this.ctx.getWebSockets();
-    if (sockets.length === 0) return;
     try {
       await this.refresh(true);
     } catch (err) {
       console.warn('[hub] upstream failed:', errMsg(err));
     }
-    if (this.ctx.getWebSockets().length > 0) await this.ctx.storage.setAlarm(Date.now() + PUSH_INTERVAL_MS);
+    // 无论有无在线 WS，始终持续排下一次巡检：有人在线 30s，无人在线 150s
+    const nextDelay = this.ctx.getWebSockets().length > 0 ? PUSH_INTERVAL_MS : IDLE_POLL_INTERVAL_MS;
+    await this.ctx.storage.setAlarm(Date.now() + nextDelay);
   }
 
   override async webSocketMessage() {}
@@ -352,10 +414,14 @@ const api = createApi<HonoEnv>({
   snapshot: (c, force) => readGlobalSnapshot(c.env, c.executionCtx, force),
   snapshotGzip: (c, force) => readGlobalGzip(c.env, c.executionCtx, force),
   history: (c) => hubOf(c.env).history(),
+  teamHistory: (c, teamKey, opts) => hubOf(c.env).teamHistory(teamKey, opts),
+  recentChanges: (c, opts) => hubOf(c.env).recentChanges(opts),
   online: (c) => hubOf(c.env).online(),
   mcpSource: (c) => ({
     getSnapshot: async () => (await readGlobalSnapshot(c.env, c.executionCtx, false)).snap,
     getHistory: () => hubOf(c.env).history(),
+    getTeamHistory: (teamKey, opts) => hubOf(c.env).teamHistory(teamKey, opts),
+    getRecentChanges: (opts) => hubOf(c.env).recentChanges(opts),
     now: () => Date.now(),
   }),
   stats: (c) => {
@@ -390,7 +456,19 @@ app.get('/api/stream', (c) => hubOf(c.env).fetch(c.req.raw));
 app.get('/api/snapshot', edgeCache());
 app.get('/api/board/:id', edgeCache());
 app.get('/api/history', edgeCache());
+app.get('/api/changes', edgeCache(15, 60));
 app.route('/', api);
 app.all('*', (c) => c.env.ASSETS.fetch(c.req.raw));
 
-export default app satisfies ExportedHandler<Env>;
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller, env, ctx) {
+    configure({
+      contestSlug: env.CONTEST_SLUG,
+      contestId: env.CONTEST_ID,
+      ttlMs: env.CACHE_TTL_MS,
+      maxProblemPages: env.MAX_PROBLEM_PAGES,
+    });
+    ctx.waitUntil(hubOf(env).ensurePolling());
+  },
+} satisfies ExportedHandler<Env>;

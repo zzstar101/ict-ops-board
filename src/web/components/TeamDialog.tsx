@@ -1,5 +1,6 @@
+import { useQuery } from '@tanstack/react-query';
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { fmtInt, fmtRatio, fmtScore, fmtTime, fmtUs } from '../../shared/format.ts';
+import { fmtInt, fmtRatio, fmtScore, fmtTime, fmtUs, timeAgo } from '../../shared/format.ts';
 import {
   compareTeams,
   diagnoseTeam,
@@ -7,11 +8,12 @@ import {
   searchTotalRows,
   simulateTeamWhatIf,
 } from '../../shared/insights.ts';
-import type { Snapshot } from '../../shared/types.ts';
+import type { ChangeSignal, Snapshot, TotalChangeRecord } from '../../shared/types.ts';
+import { fetchTeamHistory } from '../lib/api.ts';
 import { useStars } from '../lib/stars.ts';
 import type { TeamPanel } from '../router.tsx';
 import { shortStatusLabel } from './ProblemBoardView.tsx';
-import { CrownPill, cx, DifficultyBadge, RankMark, StarButton } from './ui.tsx';
+import { CrownPill, cx, DifficultyBadge, RankMark, SignalBadge, StarButton } from './ui.tsx';
 
 export function TeamDialog({
   snap,
@@ -41,15 +43,26 @@ export function TeamDialog({
   const [pkQuery, setPkQuery] = useState('');
   const [pkSort, setPkSort] = useState<'diff' | 'name'>('diff');
   const [pkExpanded, setPkExpanded] = useState<string | null>(null);
+  const [histSlug, setHistSlug] = useState('');
+  const [histSig, setHistSig] = useState<'' | ChangeSignal>('');
 
   const { keys: starKeys, isStarred, toggle } = useStars();
   const diag = useMemo(() => diagnoseTeam(snap, teamKey), [snap, teamKey]);
 
-  // 切换主队时重置沙盘模拟输入
+  const historyQuery = useQuery({
+    queryKey: ['ict-team-history', teamKey],
+    queryFn: () => fetchTeamHistory(teamKey, { limit: 150 }),
+    staleTime: 25_000,
+    enabled: Boolean(teamKey),
+  });
+
+  // 切换主队时重置沙盘模拟与筛选
   useEffect(() => {
     setOverrides({});
     setExpandedSlug(null);
     setPkExpanded(null);
+    setHistSlug('');
+    setHistSig('');
   }, [teamKey]);
 
   const openRef = (el: HTMLDialogElement | null) => {
@@ -257,6 +270,7 @@ export function TeamDialog({
               {(
                 [
                   ['diag', `${probCount} 题提分诊断`],
+                  ['hist', `历史轨迹 & 意图${historyQuery.data?.problemChanges.length ? ` (${historyQuery.data.problemChanges.length})` : ''}`],
                   ['sim', '提分沙盘 (What-if)'],
                   ['pk', '队伍横向 PK'],
                 ] as const
@@ -1027,9 +1041,364 @@ export function TeamDialog({
                 )}
               </div>
             )}
+            {/* ==================== TAB 4: HISTORY & TACTICAL INTENT ==================== */}
+            {panel === 'hist' && (
+              <TeamHistoryTab
+                snap={snap}
+                total={total}
+                data={historyQuery.data}
+                loading={historyQuery.isLoading}
+                histSlug={histSlug}
+                histSig={histSig}
+                onHistSlug={setHistSlug}
+                onHistSig={setHistSig}
+                onPickProblem={(slug) => {
+                  onClose();
+                  onPickProblem(slug);
+                }}
+              />
+            )}
           </div>
         </div>
       )}
     </dialog>
+  );
+}
+
+function TeamHistoryTab({
+  snap,
+  total,
+  data,
+  loading,
+  histSlug,
+  histSig,
+  onHistSlug,
+  onHistSig,
+  onPickProblem,
+}: {
+  snap: Snapshot;
+  total: NonNullable<ReturnType<typeof diagnoseTeam>['total']>;
+  data: Awaited<ReturnType<typeof fetchTeamHistory>> | undefined;
+  loading: boolean;
+  histSlug: string;
+  histSig: '' | ChangeSignal;
+  onHistSlug: (s: string) => void;
+  onHistSig: (s: '' | ChangeSignal) => void;
+  onPickProblem: (slug: string) => void;
+}) {
+  const peaks = data?.peaks ?? [];
+  const totalChanges = data?.totalChanges ?? [];
+  const rawChanges = data?.problemChanges ?? [];
+
+  const filteredChanges = useMemo(() => {
+    return rawChanges.filter((c) => {
+      if (histSlug && c.slug !== histSlug) return false;
+      if (histSig && c.signal !== histSig) return false;
+      return true;
+    });
+  }, [rawChanges, histSlug, histSig]);
+
+  // 合并历史峰值与当前成绩，估算该队“亮牌”组合基础分，并识别当前藏分/回撤的算子
+  const peakSummary = useMemo(() => {
+    const peakBySlug = new Map(peaks.map((p) => [p.slug, p]));
+    let estPeakWeighted = 0;
+    const pullbacks: { title: string; slug: string; difficulty: number; currentScore: number; status: string; peakScore: number | null }[] = [];
+    const posCount = Object.values(total.problems).filter((c) => c.score > 0).length;
+    const hasHiddenPassDrop = total.passCount > posCount;
+
+    for (const pb of snap.problems) {
+      const cell = total.problems[pb.meta.slug];
+      const curScore = cell?.score ?? 0;
+      const curStatus = cell?.status ?? (curScore > 0 ? 'Pass' : '未提交');
+      const pk = peakBySlug.get(pb.meta.slug);
+      const bestScore = Math.max(curScore, pk?.peakScore ?? 0);
+      estPeakWeighted += bestScore * pb.meta.difficulty;
+
+      if (pk && pk.peakScore - curScore >= 8) {
+        pullbacks.push({
+          title: pb.meta.title,
+          slug: pb.meta.slug,
+          difficulty: pb.meta.difficulty,
+          currentScore: curScore,
+          status: curStatus,
+          peakScore: pk.peakScore,
+        });
+      } else if (hasHiddenPassDrop && cell && cell.score <= 0) {
+        pullbacks.push({
+          title: pb.meta.title,
+          slug: pb.meta.slug,
+          difficulty: pb.meta.difficulty,
+          currentScore: 0,
+          status: curStatus,
+          peakScore: pk?.peakScore ?? null,
+        });
+      }
+    }
+
+    return {
+      estPeakWeighted: Math.round(estPeakWeighted * 100) / 100,
+      hiddenGap: Math.max(0, Math.round((estPeakWeighted - total.weightedScore) * 100) / 100),
+      pullbacks,
+    };
+  }, [peaks, snap.problems, total]);
+
+  return (
+    <div className="space-y-4">
+      {/* Tracking Banner & Peak vs Current Comparison */}
+      <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--rule)] bg-[var(--paper)] p-3.5 sm:grid-cols-3">
+        <div>
+          <div className="text-[11px] text-[var(--ink-3)]">观测峰值基础加权分</div>
+          <div className="num mt-0.5 flex items-baseline gap-1.5 text-xl font-semibold text-[var(--ink)]">
+            <span>{fmtScore(peakSummary.estPeakWeighted)}</span>
+            {peakSummary.hiddenGap >= 1 && (
+              <span className="text-xs font-semibold text-[var(--signal)]">+{fmtScore(peakSummary.hiddenGap)} 未亮牌</span>
+            )}
+          </div>
+          <div className="num text-[11px] text-[var(--ink-3)]">当前基础分 {fmtScore(total.weightedScore)}</div>
+        </div>
+        <div>
+          <div className="text-[11px] text-[var(--ink-3)]">已捕捉真实变动</div>
+          <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">{fmtInt(rawChanges.length)} 条</div>
+          <div className="num text-[11px] text-[var(--ink-3)]">
+            每 {data?.pollIntervalSec ?? 150}s 全量巡检
+            {data?.trackedSince ? ` · 始于 ${fmtTime(data.trackedSince)}` : ''}
+          </div>
+        </div>
+        <div>
+          <div className="text-[11px] text-[var(--ink-3)]">异常回撤 / 疑似藏分题</div>
+          <div className="num mt-0.5 text-xl font-semibold text-[var(--signal)]">{peakSummary.pullbacks.length} 题</div>
+          <div className="text-[11px] text-[var(--ink-3)]">
+            {peakSummary.pullbacks.length > 0
+              ? peakSummary.pullbacks.map((p) => p.title).join('、')
+              : '当前各题均接近历史峰值'}
+          </div>
+        </div>
+      </div>
+
+      {peakSummary.pullbacks.length > 0 && (
+        <div className="rounded-lg border border-[var(--signal-border)] bg-[var(--signal-soft)] px-3.5 py-2 text-xs text-[var(--signal)]">
+          检测到回撤/探测状态：
+          {peakSummary.pullbacks.map((p, i) => (
+            <span key={p.slug} className="num font-semibold">
+              {i > 0 ? '；' : ' '}
+              {p.title}（当前 {p.currentScore > 0 ? fmtScore(p.currentScore) : shortStatusLabel(p.status)}
+              {p.peakScore != null ? ` / 曾观测峰值 ${fmtScore(p.peakScore)}` : ' / 官方记录曾过题'}）
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Per-Problem Observed Peaks Strip */}
+      {peaks.length > 0 && (
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          {peaks.map((pk) => {
+            const cur = total.problems[pk.slug]?.score ?? 0;
+            const dropped = pk.peakScore - cur >= 8;
+            return (
+              <button
+                key={pk.slug}
+                type="button"
+                onClick={() => onHistSlug(histSlug === pk.slug ? '' : pk.slug)}
+                className={cx(
+                  'cursor-pointer rounded-md border px-2.5 py-1.5 text-left text-[11px] transition-colors',
+                  histSlug === pk.slug
+                    ? 'border-[var(--signal)] bg-[var(--signal-surface)]'
+                    : dropped
+                      ? 'border-[var(--signal-border)] bg-[var(--paper)]'
+                      : 'border-[var(--rule)] bg-[var(--paper)] hover:border-[var(--rule-strong)]',
+                )}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate font-medium text-[var(--ink)]">{pk.problemTitle}</span>
+                  <span className="num text-[10px] text-[var(--ink-3)]">×{pk.difficulty}</span>
+                </div>
+                <div className="num mt-0.5 flex items-baseline justify-between">
+                  <span className={dropped ? 'font-semibold text-[var(--signal)]' : 'font-semibold text-[var(--ink)]'}>
+                    峰 {fmtScore(pk.peakScore)}
+                  </span>
+                  <span className="text-[10px] text-[var(--ink-3)]">
+                    {pk.peakEstHid != null ? `隐 ${pk.peakEstHid.toFixed(1)}` : `现 ${cur.toFixed(1)}`}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Total Score Trajectory Mini SVG */}
+      {totalChanges.length >= 2 && <TeamTotalSparkline changes={totalChanges} />}
+
+      {/* Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1">
+          {(
+            [
+              ['', '全部'],
+              ['sandbag', '藏分回撤'],
+              ['probe', '疑似 Probe'],
+              ['restore', '亮牌恢复'],
+              ['hidden_gain', '隐藏突破'],
+              ['visible_spike', '公开冲刺'],
+              ['pb', '刷新峰值'],
+            ] as const
+          ).map(([id, lbl]) => (
+            <button
+              key={id || 'all'}
+              type="button"
+              aria-pressed={histSig === id}
+              onClick={() => onHistSig(id)}
+              className="editorial-btn px-2 py-0.5 text-[11px]"
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+        <select
+          value={histSlug}
+          onChange={(e) => onHistSlug(e.target.value)}
+          className="editorial-input py-1 text-xs"
+          aria-label="按算子筛选队伍历史"
+        >
+          <option value="">全部算子</option>
+          {snap.problems.map((p) => (
+            <option key={p.meta.slug} value={p.meta.slug}>
+              {p.meta.title} (×{p.meta.difficulty})
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Problem Change Timeline */}
+      <div className="divide-y divide-[var(--rule)] rounded-lg border border-[var(--rule)]">
+        {loading ? (
+          <div className="p-8 text-center text-xs text-[var(--ink-3)]">正在加载历史变动记录…</div>
+        ) : filteredChanges.length === 0 ? (
+          <div className="p-8 text-center text-xs text-[var(--ink-3)]">
+            {rawChanges.length === 0
+              ? '暂未捕捉到该队的新提交变动（服务端每 150 秒自动巡检，一旦该队提交、藏分或 Probe 会立刻落库显示）'
+              : '当前筛选条件下没有匹配记录'}
+          </div>
+        ) : (
+          filteredChanges.map((c) => {
+            const scoreDelta = c.prevScore != null ? c.score - c.prevScore : null;
+            const estDelta = c.estHid != null && c.prevEstHid != null ? c.estHid - c.prevEstHid : null;
+            const validCases = c.casesUs.filter((x): x is number => x != null && x > 0);
+            return (
+              <div key={c.id} className="space-y-1 px-3.5 py-2.5 text-xs hover:bg-[var(--surface-hover)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <SignalBadge signal={c.signal} />
+                    <button
+                      type="button"
+                      onClick={() => onPickProblem(c.slug)}
+                      className="cursor-pointer font-semibold text-[var(--ink)] hover:text-[var(--signal)] hover:underline"
+                    >
+                      {c.problemTitle}
+                    </button>
+                    <DifficultyBadge difficulty={c.difficulty} compact />
+                    {c.submitter && <span className="text-[11px] text-[var(--ink-3)]">by {c.submitter}</span>}
+                    {c.subsDelta > 0 && (
+                      <span className="num rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--ink-2)]">
+                        +{c.subsDelta} 提交
+                      </span>
+                    )}
+                  </div>
+                  <div className="num flex items-center gap-2 text-[11px]">
+                    <span className="text-[var(--ink-3)]">
+                      {c.prevRank != null && c.prevRank !== c.rank ? `#${c.prevRank}→#${c.rank}` : `#${c.rank}`}
+                    </span>
+                    <span className="font-semibold text-[var(--ink)]">
+                      {c.score > 0 ? fmtScore(c.score) : shortStatusLabel(c.status)}
+                    </span>
+                    {scoreDelta != null && Math.abs(scoreDelta) >= 0.01 && (
+                      <span className={scoreDelta > 0 ? 'font-semibold text-[var(--pass)]' : 'font-semibold text-[var(--signal)]'}>
+                        {scoreDelta > 0 ? `+${fmtScore(scoreDelta)}` : fmtScore(scoreDelta)}
+                      </span>
+                    )}
+                    <span className="text-[var(--ink-3)]" title={fmtTime(c.detectedAt, true)}>
+                      {fmtTime(c.detectedAt)} ({timeAgo(c.detectedAt)})
+                    </span>
+                  </div>
+                </div>
+                <div className="num flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-2)]">
+                  <span>{c.signalNote}</span>
+                  <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-[var(--ink-3)]">
+                    {c.estHid != null && (
+                      <span>
+                        est_hid <strong className="text-[var(--ink)]">{fmtScore(c.estHid)}</strong>
+                        {estDelta != null && Math.abs(estDelta) >= 0.05 && (
+                          <span className={estDelta > 0 ? 'ml-0.5 text-[var(--pass)]' : 'ml-0.5 text-[var(--signal)]'}>
+                            ({estDelta > 0 ? `+${fmtScore(estDelta)}` : fmtScore(estDelta)})
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    {validCases.length > 0 && (
+                      <span>
+                        公开: {c.casesUs.map((t) => (t != null ? fmtUs(t).replace(' μs', '') : '—')).join(' / ')} μs
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TeamTotalSparkline({ changes }: { changes: TotalChangeRecord[] }) {
+  const ordered = [...changes].reverse();
+  const scores = ordered.map((c) => c.score);
+  const minS = Math.min(...scores);
+  const maxS = Math.max(...scores);
+  const pad = Math.max(5, (maxS - minS) * 0.12);
+  const lo = Math.max(0, minS - pad);
+  const hi = maxS + pad;
+  const spanY = Math.max(1, hi - lo);
+  const t0 = ordered[0]!.detectedAt;
+  const t1 = ordered[ordered.length - 1]!.detectedAt;
+  const spanT = Math.max(1, t1 - t0);
+  const W = 520;
+  const H = 84;
+  const px = 6;
+  const py = 8;
+
+  const d = ordered
+    .map((c, i) => {
+      const x = px + ((c.detectedAt - t0) / spanT) * (W - px * 2);
+      const y = H - py - ((c.score - lo) / spanY) * (H - py * 2);
+      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+
+  const first = ordered[0]!;
+  const last = ordered[ordered.length - 1]!;
+  const diff = last.score - first.score;
+
+  return (
+    <div className="rounded-lg border border-[var(--rule)] bg-[var(--paper)] px-3.5 py-2.5">
+      <div className="num mb-1.5 flex items-center justify-between text-[11px] text-[var(--ink-2)]">
+        <span>总分变动轨迹（{ordered.length} 个变动点）</span>
+        <span>
+          #{first.rank} ({fmtScore(first.score)}) → <strong className="text-[var(--ink)]">#{last.rank} ({fmtScore(last.score)})</strong>
+          {Math.abs(diff) >= 0.05 && (
+            <span className={diff > 0 ? 'ml-1.5 text-[var(--pass)]' : 'ml-1.5 text-[var(--signal)]'}>
+              {diff > 0 ? `+${fmtScore(diff)}` : fmtScore(diff)}
+            </span>
+          )}
+        </span>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-20 w-full overflow-visible" role="img" aria-label="队伍总分历史轨迹">
+        <path d={d} fill="none" stroke="var(--signal)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+      <div className="num flex justify-between text-[10px] text-[var(--ink-3)]">
+        <span>{fmtTime(t0)}</span>
+        <span>{fmtTime(t1)}</span>
+      </div>
+    </div>
   );
 }

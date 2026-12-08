@@ -1,21 +1,33 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
-import { fmtScore, fmtTime, timeAgo } from '../../shared/format.ts';
+import { fmtInt, fmtScore, fmtTime, timeAgo } from '../../shared/format.ts';
 import { recentActivity, type LiveChange } from '../../shared/insights.ts';
-import type { Snapshot } from '../../shared/types.ts';
+import type { ChangeSignal, Snapshot } from '../../shared/types.ts';
 import { clearUnreadAlerts } from '../lib/alerts.ts';
-import { fetchHistory } from '../lib/api.ts';
+import { fetchHistory, fetchRecentChanges } from '../lib/api.ts';
 import { useNow } from '../lib/hooks.ts';
 import { changesStore } from '../lib/live.tsx';
 import { useStars } from '../lib/stars.ts';
 import type { ActivityWindowParam } from '../router.tsx';
-import { DifficultyBadge, EmptyState } from './ui.tsx';
+import { shortStatusLabel } from './ProblemBoardView.tsx';
+import { DifficultyBadge, EmptyState, RankMark, SignalBadge } from './ui.tsx';
 
-const WINDOWS: readonly { id: ActivityWindowParam; label: string; ms: number }[] = [
-  { id: '1h', label: '近 1 小时', ms: 3600_000 },
-  { id: '6h', label: '近 6 小时', ms: 6 * 3600_000 },
-  { id: '24h', label: '近 24 小时', ms: 24 * 3600_000 },
-  { id: '7d', label: '近 7 天', ms: 7 * 86_400_000 },
+const WINDOWS: readonly { id: ActivityWindowParam; label: string; ms: number; hours: number }[] = [
+  { id: '1h', label: '近 1 小时', ms: 3600_000, hours: 1 },
+  { id: '6h', label: '近 6 小时', ms: 6 * 3600_000, hours: 6 },
+  { id: '24h', label: '近 24 小时', ms: 24 * 3600_000, hours: 24 },
+  { id: '7d', label: '近 7 天', ms: 7 * 86_400_000, hours: 168 },
+] as const;
+
+const SIGNAL_FILTERS: readonly { id: '' | ChangeSignal; label: string }[] = [
+  { id: '', label: '全部信号' },
+  { id: 'sandbag', label: '藏分回撤' },
+  { id: 'probe', label: '疑似 Probe' },
+  { id: 'restore', label: '亮牌恢复' },
+  { id: 'hidden_gain', label: '隐藏突破' },
+  { id: 'visible_spike', label: '公开冲刺' },
+  { id: 'crown', label: '夺冠' },
+  { id: 'pb', label: '刷新峰值' },
 ] as const;
 
 export function ActivityPanel({
@@ -27,6 +39,7 @@ export function ActivityPanel({
   onSlug,
   onOnlyStarred,
   onOpenTeam,
+  onOpenTeamHistory,
   onPickProblem,
 }: {
   snap: Snapshot;
@@ -37,13 +50,19 @@ export function ActivityPanel({
   onSlug: (s: string) => void;
   onOnlyStarred: (v: boolean) => void;
   onOpenTeam: (teamKey: string) => void;
+  onOpenTeamHistory: (teamKey: string) => void;
   onPickProblem: (slug: string) => void;
 }) {
   const [includeZero, setIncludeZero] = useState(false);
+  const [sigFilter, setSigFilter] = useState<'' | ChangeSignal>('');
+  const [showAllRadar, setShowAllRadar] = useState(false);
   const { set: starSet } = useStars();
   const liveChanges = changesStore.use();
   const now = useNow(30_000);
   const probCount = snap.problems.length;
+
+  const activeWin = WINDOWS.find((w) => w.id === win) ?? WINDOWS[2]!;
+  const windowMs = activeWin.ms;
 
   const historyQuery = useQuery({
     queryKey: ['ict-history'],
@@ -51,16 +70,38 @@ export function ActivityPanel({
     staleTime: 30_000,
   });
 
+  const ledgerQuery = useQuery({
+    queryKey: ['ict-changes', activeWin.hours, slug, sigFilter],
+    queryFn: () =>
+      fetchRecentChanges({
+        slug,
+        signal: sigFilter,
+        hours: activeWin.hours,
+        limit: 120,
+      }),
+    staleTime: 25_000,
+  });
+
   useEffect(() => {
     clearUnreadAlerts();
   }, []);
-
-  const windowMs = WINDOWS.find((w) => w.id === win)?.ms ?? 24 * 3600_000;
 
   const items = useMemo(() => {
     const list = recentActivity(snap, windowMs, slug, now, includeZero);
     return (onlyStarred ? list.filter((x) => starSet.has(x.teamKey)) : list).slice(0, 150);
   }, [snap, windowMs, slug, onlyStarred, starSet, now, includeZero]);
+
+  const trackedChanges = useMemo(() => {
+    const raw = ledgerQuery.data?.changes ?? [];
+    return onlyStarred ? raw.filter((c) => starSet.has(c.teamKey)) : raw;
+  }, [ledgerQuery.data?.changes, onlyStarred, starSet]);
+
+  const sandbagAlerts = useMemo(() => {
+    let list = ledgerQuery.data?.sandbagAlerts ?? [];
+    if (slug) list = list.filter((a) => a.slug === slug);
+    if (onlyStarred) list = list.filter((a) => starSet.has(a.teamKey));
+    return list;
+  }, [ledgerQuery.data?.sandbagAlerts, slug, onlyStarred, starSet]);
 
   // 合并本次会话实时推送事件 + 服务端持久化历史异动（按指纹去重并受时间窗/算子/关注过滤）
   const mergedEvents = useMemo(() => {
@@ -75,10 +116,12 @@ export function ActivityPanel({
       if (seen.has(key)) continue;
       seen.add(key);
       combined.push(c);
-      if (combined.length >= 40) break;
+      if (combined.length >= 30) break;
     }
     return combined.sort((a, b) => b.detectedAt - a.detectedAt);
   }, [liveChanges, historyQuery.data?.events, now, windowMs, slug, onlyStarred, starSet]);
+
+  const shownRadar = showAllRadar ? sandbagAlerts : sandbagAlerts.slice(0, 12);
 
   return (
     <div className="space-y-4">
@@ -125,21 +168,187 @@ export function ActivityPanel({
             aria-pressed={includeZero}
             onClick={() => setIncludeZero((v) => !v)}
             className="editorial-btn px-2.5 py-1 text-xs"
-            title="默认仅统计得分 > 0 的有效通过成绩"
+            title="底部最近提交列表默认仅统计得分 > 0 的有效通过成绩"
           >
             含 0 分尝试
           </button>
         </div>
       </div>
 
-      {/* Persisted + Live Event Feed (tbest shifts, crown changes & top submissions) */}
+      {/* Sandbag / Pullback / Active-Probing Radar */}
+      {sandbagAlerts.length > 0 && (
+        <section className="editorial-panel overflow-hidden">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--rule)] px-4 py-2.5">
+            <div>
+              <span className="text-xs font-semibold text-[var(--signal)]">
+                藏后手 / 异常回撤雷达（{sandbagAlerts.length}）
+              </span>
+              <span className="ml-2 text-[11px] text-[var(--ink-3)]">
+                CANNJudge 榜单按最新提交覆盖：高分回撤或「曾过题但当前交 RE/TLE/WA/CE」往往代表藏分或正在做 Probe
+              </span>
+            </div>
+            {sandbagAlerts.length > 12 && (
+              <button
+                type="button"
+                onClick={() => setShowAllRadar((v) => !v)}
+                className="cursor-pointer text-[11px] text-[var(--ink-2)] hover:text-[var(--ink)] hover:underline"
+              >
+                {showAllRadar ? '收起' : `展开全部 ${sandbagAlerts.length} 条`}
+              </button>
+            )}
+          </div>
+          <div className="grid gap-2 p-3 sm:grid-cols-2 lg:grid-cols-3">
+            {shownRadar.map((a) => (
+              <div
+                key={`${a.teamKey}:${a.slug}`}
+                onClick={() => onOpenTeamHistory(a.teamKey)}
+                className="flex cursor-pointer items-center justify-between gap-2.5 rounded-lg border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-xs transition-colors hover:border-[var(--signal)]"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <RankMark rank={a.totalRank} />
+                    <span className="truncate font-semibold text-[var(--ink)]">{a.teamName}</span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-2)]">
+                    <span className="font-medium text-[var(--ink)]">{a.problemTitle}</span>
+                    <DifficultyBadge difficulty={a.difficulty} compact />
+                    <span className="num rounded border border-[var(--gold-border)] bg-[var(--gold-soft)] px-1 text-[10px] font-medium text-[var(--gold)]">
+                      现 {a.currentScore > 0 ? fmtScore(a.currentScore) : shortStatusLabel(a.currentStatus)}
+                    </span>
+                  </div>
+                </div>
+                <div className="num shrink-0 text-right">
+                  {a.reason === 'peak_drop' && a.peakScore != null ? (
+                    <>
+                      <div className="text-xs font-semibold text-[var(--signal)]">峰值 {fmtScore(a.peakScore)}</div>
+                      <div className="text-[10.5px] text-[var(--ink-3)]">
+                        回撤 −{fmtScore(a.dropPoints)}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="text-[11px] font-medium text-[var(--gold)]">曾过题</div>
+                      <div className="text-[10px] text-[var(--ink-3)]">当前 0 分</div>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* 150s Full-Field Behavior & Intent Ledger */}
+      <section className="editorial-panel overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-[var(--ink)]">
+              全量行为追踪流水（{fmtInt(trackedChanges.length)}）
+            </span>
+            <span className="num text-[11px] text-[var(--ink-3)]">
+              每 {ledgerQuery.data?.pollIntervalSec ?? 150}s 无人巡检 / 30s 在线推流
+              {ledgerQuery.data?.trackedSince ? ` · 始于 ${fmtTime(ledgerQuery.data.trackedSince)}` : ''}
+              {ledgerQuery.data?.totalRecorded ? ` · 累计 ${fmtInt(ledgerQuery.data.totalRecorded)} 条` : ''}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {SIGNAL_FILTERS.map((sf) => (
+              <button
+                key={sf.id || 'all'}
+                type="button"
+                aria-pressed={sigFilter === sf.id}
+                onClick={() => setSigFilter(sf.id)}
+                className="editorial-btn px-2 py-0.5 text-[11px]"
+              >
+                {sf.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {!trackedChanges.length ? (
+          <div className="px-4 py-8 text-center text-xs text-[var(--ink-3)]">
+            {ledgerQuery.isLoading
+              ? '正在加载全量行为追踪记录…'
+              : '所选时间窗与信号下暂无记录（服务端正在按 150s 节奏持续捕捉每次提交、藏分与 Probe 变动）'}
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--rule)]">
+            {trackedChanges.map((c) => {
+              const scoreDelta = c.prevScore != null ? c.score - c.prevScore : null;
+              const estDelta = c.estHid != null && c.prevEstHid != null ? c.estHid - c.prevEstHid : null;
+              return (
+                <div
+                  key={c.id}
+                  onClick={() => onOpenTeamHistory(c.teamKey)}
+                  className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs hover:bg-[var(--surface-hover)]"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <SignalBadge signal={c.signal} />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onPickProblem(c.slug);
+                        }}
+                        className="cursor-pointer rounded border border-[var(--rule)] bg-[var(--paper)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink)] hover:border-[var(--signal)]"
+                      >
+                        {c.problemTitle}
+                      </button>
+                      <DifficultyBadge difficulty={c.difficulty} compact />
+                      <span className="truncate font-semibold text-[var(--ink)]">{c.teamName}</span>
+                      {c.submitter && <span className="hidden text-[11px] text-[var(--ink-3)] sm:inline">by {c.submitter}</span>}
+                      {c.subsDelta > 0 && (
+                        <span className="num rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--ink-2)]">
+                          +{c.subsDelta} 提交
+                        </span>
+                      )}
+                    </div>
+                    <div className="num text-[11px] text-[var(--ink-2)]">
+                      {c.signalNote}
+                      {c.estHid != null && (
+                        <span className="ml-2 text-[var(--ink-3)]">
+                          · est_hid <strong className="text-[var(--ink)]">{fmtScore(c.estHid)}</strong>
+                          {estDelta != null && Math.abs(estDelta) >= 0.05 && (
+                            <span className={estDelta > 0 ? 'ml-1 text-[var(--pass)]' : 'ml-1 text-[var(--signal)]'}>
+                              ({estDelta > 0 ? `+${fmtScore(estDelta)}` : fmtScore(estDelta)})
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="num flex shrink-0 items-center gap-2.5">
+                    <span className="text-[var(--ink-3)]">
+                      {c.prevRank != null && c.prevRank !== c.rank ? `#${c.prevRank}→#${c.rank}` : `#${c.rank}`}
+                    </span>
+                    <span className="font-semibold text-[var(--ink)]">
+                      {c.score > 0 ? fmtScore(c.score) : shortStatusLabel(c.status)}
+                    </span>
+                    {scoreDelta != null && Math.abs(scoreDelta) >= 0.01 && (
+                      <span className={scoreDelta > 0 ? 'font-semibold text-[var(--pass)]' : 'font-semibold text-[var(--signal)]'}>
+                        {scoreDelta > 0 ? `+${fmtScore(scoreDelta)}` : fmtScore(scoreDelta)}
+                      </span>
+                    )}
+                    <span className="text-[11px] text-[var(--ink-3)]" title={fmtTime(c.detectedAt, true)}>
+                      {timeAgo(c.detectedAt, now)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Persisted + Live tbest / Crown Event Feed */}
       {mergedEvents.length > 0 && (
         <section className="editorial-panel overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] px-4 py-2.5">
             <span className="text-xs font-semibold text-[var(--signal)]">
-              ● 全站破纪录与榜首异动（{mergedEvents.length}）
+              ● 破纪录与榜首快讯（{mergedEvents.length}）
             </span>
-            <span className="text-[11px] text-[var(--ink-3)]">合并服务端持久化记录与实时推送，已过滤 tbest 被动掉分噪音</span>
+            <span className="text-[11px] text-[var(--ink-3)]">tbest 纪录刷新与榜首易主</span>
           </div>
           <div className="divide-y divide-[var(--rule)]">
             {mergedEvents.map((c) => {
@@ -149,7 +358,7 @@ export function ActivityPanel({
               return (
                 <div
                   key={c.id}
-                  onClick={() => (isTbest ? onPickProblem(c.boardId) : c.teamKey && onOpenTeam(c.teamKey))}
+                  onClick={() => (isTbest ? onPickProblem(c.boardId) : c.teamKey && onOpenTeamHistory(c.teamKey))}
                   className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs hover:bg-[var(--surface-hover)]"
                 >
                   <div className="flex min-w-0 flex-wrap items-center gap-2">

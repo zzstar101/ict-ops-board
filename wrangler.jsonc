@@ -21,6 +21,9 @@
     { "tag": "v1", "new_sqlite_classes": ["BoardHub", "BoardStats"] }
   ],
   "routes": [{ "pattern": "ict.nerv-base.com", "custom_domain": true }],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
   "vars": {
     "CONTEST_SLUG": "ictcompetition",
     "CONTEST_ID": "6a9e2d04bf41025d60f21804"

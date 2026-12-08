@@ -14,12 +14,14 @@ import {
 import { diffSnapshots } from '../shared/insights.ts';
 import type { HistoryPayload, HistoryPoint, OnlineInfo, PersistedEvent, Snapshot, StreamHeartbeat } from '../shared/types.ts';
 import { createApi } from './app.ts';
+import { ChangeLedger, type SqlDriver } from './ledger.ts';
 import { errMsg, getSnapshot } from './upstream.ts';
 import { VisitStats, type KV } from './visits.ts';
 
 const PORT = Number(process.env.PORT || 8792);
 const HOST = process.env.HOST || '127.0.0.1';
 const PUSH_INTERVAL_MS = Math.max(10_000, Number(process.env.PUSH_INTERVAL_MS || 30_000));
+const IDLE_POLL_INTERVAL_MS = Math.max(30_000, Number(process.env.IDLE_POLL_INTERVAL_MS || 150_000));
 const isDev = process.env.NODE_ENV !== 'production';
 
 async function readStatsKey() {
@@ -53,7 +55,24 @@ if (statsKey) {
   visits = new VisitStats(sqliteKV(dbPath));
 }
 
-// ---------------------------------------------------------------- WebSocket 推送中枢 & 本地历史记录
+// ---------------------------------------------------------------- 本地 SQLite 行为账本
+function bunSqliteDriver(path: string): SqlDriver {
+  const db = new Database(path, { create: true });
+  db.run('PRAGMA journal_mode = WAL');
+  return {
+    exec: (sql, ...params) => {
+      db.query(sql).run(...params);
+    },
+    query: <T extends Record<string, unknown>>(sql: string, ...params: unknown[]) =>
+      db.query(sql).all(...(params as any[])) as T[],
+  };
+}
+
+await Bun.write(new URL('../../.cache/.keep', import.meta.url), '');
+const ledgerPath = process.env.LEDGER_DB || new URL('../../.cache/ledger.sqlite', import.meta.url).pathname;
+const ledger = new ChangeLedger(bunSqliteDriver(ledgerPath), Math.round(IDLE_POLL_INTERVAL_MS / 1000));
+
+// ---------------------------------------------------------------- WebSocket 推送中枢 & 150s 后台巡检
 const TOPIC = 'ict-board';
 const clientCount = () => server.subscriberCount(TOPIC);
 let lastPush: number | null = null;
@@ -69,38 +88,48 @@ function recordSnapshot(snap: Snapshot, now = Date.now()) {
   historyPoints = appendHistoryPoint(historyPoints, extractHistoryPoint(snap, now));
   const changed = !latestDigest || nextDigest !== latestDigest;
   if (changed && latest) {
+    ledger.recordDiff(latest, snap, now);
     const diffs = diffSnapshots(latest, snap, now);
     if (diffs.length) historyEvents = mergeHistoryEvents(historyEvents, diffs, { now });
+  } else if (ledger.getTrackedSince() == null) {
+    ledger.syncPeaks(snap, now);
   }
   latestDigest = nextDigest;
   return changed;
 }
 
+function scheduleTick(delayMs?: number) {
+  if (timer) clearTimeout(timer);
+  const nextDelay = delayMs ?? (clientCount() > 0 ? PUSH_INTERVAL_MS : IDLE_POLL_INTERVAL_MS);
+  timer = setTimeout(tick, nextDelay);
+}
+
 async function tick() {
   timer = null;
-  if (clientCount() <= 0) return;
   try {
     const now = Date.now();
     const snap = await getSnapshot({ force: true });
     const changed = recordSnapshot(snap, now);
     lastPush = now;
     if (!changed && latestGz) {
-      const hb: StreamHeartbeat = {
-        type: 'heartbeat',
-        at: now,
-        generatedAt: snap.generatedAt,
-        clients: clientCount(),
-      };
-      server.publish(TOPIC, JSON.stringify(hb));
+      if (clientCount() > 0) {
+        const hb: StreamHeartbeat = {
+          type: 'heartbeat',
+          at: now,
+          generatedAt: snap.generatedAt,
+          clients: clientCount(),
+        };
+        server.publish(TOPIC, JSON.stringify(hb));
+      }
     } else {
       latest = { ...snap, push: { intervalMs: PUSH_INTERVAL_MS, clients: clientCount() } };
       latestGz = Bun.gzipSync(JSON.stringify(latest));
-      server.publish(TOPIC, latestGz);
+      if (clientCount() > 0) server.publish(TOPIC, latestGz);
     }
   } catch (err) {
     console.warn('[push] upstream failed:', errMsg(err));
   }
-  if (clientCount() > 0) timer = setTimeout(tick, PUSH_INTERVAL_MS);
+  scheduleTick();
 }
 
 const api = createApi({
@@ -120,6 +149,8 @@ const api = createApi({
     points: historyPoints,
     events: historyEvents,
   }),
+  teamHistory: async (_c, teamKey, opts) => ledger.getTeamHistory(teamKey, opts),
+  recentChanges: async (_c, opts) => ledger.getRecentChanges(latest, opts),
   mcpSource: {
     getSnapshot: async () => {
       if (latest && Date.now() - Date.parse(latest.generatedAt) < PUSH_INTERVAL_MS + 5_000) return latest;
@@ -133,6 +164,8 @@ const api = createApi({
       points: historyPoints,
       events: historyEvents,
     }),
+    getTeamHistory: async (teamKey, opts) => ledger.getTeamHistory(teamKey, opts),
+    getRecentChanges: async (opts) => ledger.getRecentChanges(latest, opts),
     now: () => Date.now(),
   },
   stats: visits
@@ -174,8 +207,8 @@ const server: Bun.Server<WsData> = Bun.serve({
     open(ws) {
       ws.subscribe(TOPIC);
       const fresh = latestGz && latest && Date.now() - Date.parse(latest.generatedAt) < PUSH_INTERVAL_MS + 5_000;
-      if (fresh) ws.send(latestGz!);
-      if (!timer) timer = setTimeout(tick, fresh ? PUSH_INTERVAL_MS : 0);
+      if (latestGz) ws.send(latestGz);
+      scheduleTick(fresh ? PUSH_INTERVAL_MS : 0);
     },
     close(ws) {
       ws.unsubscribe(TOPIC);
@@ -186,6 +219,8 @@ const server: Bun.Server<WsData> = Bun.serve({
   },
 });
 
+scheduleTick(5_000);
+
 console.log(
-  `▶ ICT 算子赛实时看板  ${server.url}  (${isDev ? 'dev' : 'production'}, push ${PUSH_INTERVAL_MS / 1000}s, stats ${visits ? 'on' : 'off'})`,
+  `▶ ICT 算子赛实时看板  ${server.url}  (${isDev ? 'dev' : 'production'}, push ${PUSH_INTERVAL_MS / 1000}s / idle ${IDLE_POLL_INTERVAL_MS / 1000}s, stats ${visits ? 'on' : 'off'})`,
 );

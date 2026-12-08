@@ -1,0 +1,217 @@
+import { Database } from 'bun:sqlite';
+import { describe, expect, test } from 'bun:test';
+import { ChangeLedger, type SqlDriver } from '../src/server/ledger.ts';
+import { enrichTotalWithProblems, rankProblemRows, rankTotalRows } from '../src/server/upstream.ts';
+import type { ProblemRow, Snapshot, TotalRow } from '../src/shared/types.ts';
+
+function memorySqlDriver(): SqlDriver {
+  const db = new Database(':memory:');
+  return {
+    exec: (sql, ...params) => {
+      db.query(sql).run(...params);
+    },
+    query: <T extends Record<string, unknown>>(sql: string, ...params: unknown[]) =>
+      db.query(sql).all(...(params as any[])) as T[],
+  };
+}
+
+function makeSnap(opts: {
+  alphaScore: number;
+  alphaStatus?: string;
+  alphaAt: string;
+  alphaSubs: number;
+  alphaCaseRatio?: number;
+  betaScore?: number;
+  betaAt?: string;
+  betaSubs?: number;
+}): Snapshot {
+  const ratio = opts.alphaCaseRatio ?? 1.05;
+  const alphaPass = (opts.alphaStatus ?? 'Pass') === 'Pass' && opts.alphaScore > 0;
+  const rows: ProblemRow[] = rankProblemRows([
+    {
+      rank: 0,
+      teamKey: 'alpha',
+      displayId: 1,
+      name: 'Alpha',
+      submitter: 'devA',
+      score: opts.alphaScore,
+      status: opts.alphaStatus,
+      submittedAt: opts.alphaAt,
+      testcases: alphaPass
+        ? Array.from({ length: 5 }, () => ({ time: Math.round(3.5 * ratio * 1000) / 1000, ratio }))
+        : Array.from({ length: 5 }, () => ({ status: opts.alphaStatus ?? 'Wrong Answer', time: null, ratio: null })),
+    },
+    {
+      rank: 0,
+      teamKey: 'beta',
+      displayId: 2,
+      name: 'Beta',
+      submitter: 'devB',
+      score: opts.betaScore ?? 80,
+      submittedAt: opts.betaAt ?? '2026-12-08T01:00:00.000Z',
+      testcases: Array.from({ length: 5 }, () => ({ time: 3.85, ratio: 1.1 })),
+    },
+  ]);
+
+  const pb = {
+    meta: {
+      id: 'p1',
+      slug: 'stridedslicegrad',
+      title: 'StridedSliceGrad',
+      difficulty: 3,
+      cannVersion: '9.1.0',
+      totalTestcases: 50,
+      visibleTestcases: Array.from({ length: 5 }, (_, i) => ({ id: `tc${i + 1}`, index: i + 1, caseId: i + 1, tbest: 3.5 })),
+      attemptCount: 100,
+      passCount: 80,
+      wrongCount: 10,
+      failCount: 2,
+      submissionCount: 500,
+      sourceUrl: 'https://cannjudge.cn/public/ictcompetition/stridedslicegrad',
+    },
+    rows,
+    reportedTotal: rows.length,
+    truncated: false,
+    error: null,
+    stale: false,
+    fetchedAt: Date.parse(opts.alphaAt),
+  };
+
+  const alphaRank1 = rows.find((r) => r.teamKey === 'alpha')?.rank === 1 && opts.alphaScore > 0;
+  const betaRank1 = rows.find((r) => r.teamKey === 'beta')?.rank === 1;
+  const rawTotal: TotalRow[] = rankTotalRows([
+    {
+      rank: 0,
+      teamKey: 'alpha',
+      teamId: 'alpha',
+      teamObjectId: 'alpha',
+      displayId: 1,
+      name: 'Alpha',
+      score: Math.round((opts.alphaScore * 3 + (alphaRank1 ? 30 : 0)) * 100) / 100,
+      weightedScore: 0,
+      leaderBonus: 0,
+      leaderCount: 0,
+      passCount: 1, // CANNJudge keeps passCount=1 once passed, even if latest submission is RE!
+      attemptCount: 1,
+      submissionCount: opts.alphaSubs,
+      latestSubmitAt: null,
+      problems: {},
+    },
+    {
+      rank: 0,
+      teamKey: 'beta',
+      teamId: 'beta',
+      teamObjectId: 'beta',
+      displayId: 2,
+      name: 'Beta',
+      score: Math.round(((opts.betaScore ?? 80) * 3 + (betaRank1 ? 30 : 0)) * 100) / 100,
+      weightedScore: 0,
+      leaderBonus: 0,
+      leaderCount: 0,
+      passCount: 1,
+      attemptCount: 1,
+      submissionCount: opts.betaSubs ?? 10,
+      latestSubmitAt: null,
+      problems: {},
+    },
+  ]);
+
+  return {
+    contest: {
+      id: 'cid',
+      slug: 'ictcompetition',
+      title: 'ICT Test',
+      desc: '',
+      startTime: '2026-11-01T16:00:00.000Z',
+      endTime: '2027-03-04T15:59:00.000Z',
+      organizationMode: 'huawei_team',
+      scoringRule: 'difficulty_weighted',
+      dailyLimit: 50,
+      visibleTestcaseCount: 5,
+      participantCount: 100,
+      submissionCount: 1000,
+      problemCount: 1,
+      sourceUrl: 'https://cannjudge.cn/public/ictcompetition',
+    },
+    generatedAt: opts.alphaAt,
+    total: {
+      rows: enrichTotalWithProblems(rawTotal, [pb]),
+      reportedTotal: 2,
+      error: null,
+      stale: false,
+      fetchedAt: Date.parse(opts.alphaAt),
+    },
+    problems: [pb],
+  };
+}
+
+describe('ChangeLedger tactical tracking (sandbag, probe, restore, peaks)', () => {
+  test('tracks sandbagging pullback, RE->TLE probe switching, restore, and skips passive tbest decay', () => {
+    const ledger = new ChangeLedger(memorySqlDriver(), 150);
+
+    // t0: Alpha at 88.50 (peak)
+    const s0 = makeSnap({ alphaScore: 88.5, alphaAt: '2026-12-08T01:00:00.000Z', alphaSubs: 20 });
+    ledger.syncPeaks(s0, 1000);
+
+    // t1: Alpha intentionally submits Runtime Error (0 pts) to sandbag / probe -> signal = 'sandbag'
+    const s1 = makeSnap({
+      alphaScore: 0,
+      alphaStatus: 'Runtime Error',
+      alphaAt: '2026-12-08T01:02:30.000Z',
+      alphaSubs: 22,
+    });
+    const r1 = ledger.recordDiff(s0, s1, 2000);
+    expect(r1.problemChanges).toBe(2); // Alpha sandbag + Beta won crown!
+
+    const alphaHist1 = ledger.getTeamHistory('alpha');
+    expect(alphaHist1.problemChanges[0]!.signal).toBe('sandbag');
+    expect(alphaHist1.problemChanges[0]!.subsDelta).toBe(2);
+    expect(alphaHist1.peaks[0]!.peakScore).toBe(88.5);
+
+    // Sandbag radar MUST expose Alpha's 88.5 peak drop!
+    const changes1 = ledger.getRecentChanges(s1);
+    expect(changes1.sandbagAlerts.some((a) => a.teamKey === 'alpha' && a.reason === 'peak_drop' && a.peakScore === 88.5)).toBe(true);
+
+    // t2: Alpha switches Runtime Error -> Time Limit Exceeded (+3 subs) -> signal = 'probe'
+    const s2 = makeSnap({
+      alphaScore: 0,
+      alphaStatus: 'Time Limit Exceeded',
+      alphaAt: '2026-12-08T01:05:00.000Z',
+      alphaSubs: 25,
+    });
+    ledger.recordDiff(s1, s2, 3000);
+    expect(ledger.getTeamHistory('alpha').problemChanges[0]!.signal).toBe('probe');
+    expect(ledger.getTeamHistory('alpha').problemChanges[0]!.subsDelta).toBe(3);
+
+    // t3: Beta suffers passive tbest drop (submittedAt/status/cases unchanged, score drops 80 -> 78) -> must NOT record noisy submit
+    const s3 = structuredClone(s2);
+    s3.problems[0]!.rows.find((r) => r.teamKey === 'beta')!.score = 78;
+    const r3 = ledger.recordDiff(s2, s3, 4000);
+    expect(r3.problemChanges).toBe(0);
+
+    // t4: Alpha restores kernel with 75.0 (Pass, below Beta's 78) -> signal = 'restore'
+    const s4 = makeSnap({
+      alphaScore: 75.0,
+      alphaStatus: 'Pass',
+      alphaAt: '2026-12-08T01:07:30.000Z',
+      alphaSubs: 26,
+      betaScore: 78,
+    });
+    ledger.recordDiff(s3, s4, 5000);
+    expect(ledger.getTeamHistory('alpha').problemChanges[0]!.signal).toBe('restore');
+    // Peak remains 88.5
+    expect(ledger.getTeamHistory('alpha').peaks[0]!.peakScore).toBe(88.5);
+  });
+
+  test('detects hidden_gain when est_hid jumps while visible cases barely change', () => {
+    const ledger = new ChangeLedger(memorySqlDriver(), 150);
+    const s0 = makeSnap({ alphaScore: 72.0, alphaCaseRatio: 1.05, alphaAt: '2026-12-08T02:00:00.000Z', alphaSubs: 10 });
+    ledger.syncPeaks(s0, 1000);
+    // Same visible cases (ratio 1.05 -> vis ~95.2), score jumps 72 -> 79 (est_hid jumps +7.8)
+    const s1 = makeSnap({ alphaScore: 79.0, alphaCaseRatio: 1.05, alphaAt: '2026-12-08T02:02:30.000Z', alphaSubs: 11 });
+    ledger.recordDiff(s0, s1, 2000);
+    const rec = ledger.getTeamHistory('alpha').problemChanges[0]!;
+    expect(rec.signal).toBe('hidden_gain');
+    expect(rec.estHid!).toBeGreaterThan(rec.prevEstHid! + 7);
+  });
+});

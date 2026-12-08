@@ -1,7 +1,16 @@
 // Hono API（Bun 本地服务与 Cloudflare Worker 共用）
 import { Hono, type Context, type Env } from 'hono';
 import { cors } from 'hono/cors';
-import type { HealthInfo, HistoryPayload, HitEvent, OnlineInfo, Snapshot, StatsSummary } from '../shared/types.ts';
+import type {
+  ChangesPayload,
+  HealthInfo,
+  HistoryPayload,
+  HitEvent,
+  OnlineInfo,
+  Snapshot,
+  StatsSummary,
+  TeamHistoryPayload,
+} from '../shared/types.ts';
 import { contentDisposition, csvFilename, problemRowsToCsv, totalRowsToCsv } from './csv.ts';
 import { handleMcpRequest } from './mcp.ts';
 import { defaultMcpDataSource, type McpDataSource } from './mcp-tools.ts';
@@ -20,6 +29,11 @@ export interface ApiOptions<E extends Env> {
   /** 可选：直接透传预压缩 gzip 快照（免 Worker 二次反序列化 + JSON.stringify） */
   snapshotGzip?: (c: Context<E>, force: boolean) => Promise<{ gz: ArrayBuffer; via: string } | null>;
   history?: (c: Context<E>) => Promise<HistoryPayload>;
+  teamHistory?: (c: Context<E>, teamKey: string, opts: { slug: string; limit: number }) => Promise<TeamHistoryPayload>;
+  recentChanges?: (
+    c: Context<E>,
+    opts: { slug: string; teamKey: string; signal: string; limit: number; sinceMs: number },
+  ) => Promise<ChangesPayload>;
   stats?: (c: Context<E>) => { backend: StatsBackend; key: string; ctx: HitContext } | null;
   online?: (c: Context<E>) => Promise<OnlineInfo>;
   mcpSource?: McpDataSource | ((c: Context<E>) => McpDataSource);
@@ -106,6 +120,46 @@ export function createApi<E extends Env = Env>(opts: ApiOptions<E>) {
   api.get('/history', async (c) => {
     if (!opts.history) return c.json<HistoryPayload>({ ok: true, points: [], events: [] });
     return c.json(await opts.history(c));
+  });
+
+  api.get('/team/:key/history', async (c) => {
+    const teamKey = c.req.param('key').trim();
+    if (!teamKey) return c.json({ error: 'missing team key' }, 400);
+    const slug = (c.req.query('slug') || '').trim().toLowerCase();
+    const limit = Math.max(1, Math.min(300, Number(c.req.query('limit') || 120) || 120));
+    if (!opts.teamHistory) {
+      return c.json<TeamHistoryPayload>({
+        ok: true,
+        teamKey,
+        pollIntervalSec: 150,
+        trackedSince: null,
+        peaks: [],
+        totalChanges: [],
+        problemChanges: [],
+      });
+    }
+    return c.json(await opts.teamHistory(c, teamKey, { slug, limit }));
+  });
+
+  api.get('/changes', async (c) => {
+    const slug = (c.req.query('slug') || '').trim().toLowerCase();
+    const teamKey = (c.req.query('team') || '').trim();
+    const signal = (c.req.query('signal') || '').trim().toLowerCase();
+    const limit = Math.max(1, Math.min(300, Number(c.req.query('limit') || 120) || 120));
+    const hours = Number(c.req.query('hours') || 0);
+    const sinceMs = Number.isFinite(hours) && hours > 0 ? Date.now() - Math.min(168, hours) * 3600_000 : 0;
+    if (!opts.recentChanges) {
+      return c.json<ChangesPayload>({
+        ok: true,
+        pollIntervalSec: 150,
+        trackedSince: null,
+        totalRecorded: 0,
+        peakTrackedCount: 0,
+        changes: [],
+        sandbagAlerts: [],
+      });
+    }
+    return c.json(await opts.recentChanges(c, { slug, teamKey, signal, limit, sinceMs }));
   });
 
   api.get('/board/:id', async (c) => {
