@@ -24,6 +24,7 @@ import type {
   HistoryPoint,
   HitEvent,
   OnlineInfo,
+  OpsHealthStats,
   PersistedEvent,
   Snapshot,
   StatsSummary,
@@ -74,6 +75,7 @@ export class BoardHub extends DurableObject<Env> {
   private checkedAt = 0;
   private digest = '';
   private lastPush: number | null = null;
+  private lastRefreshMs: number | null = null;
   private lastSnap: Snapshot | null = null;
   private points: HistoryPoint[] = [];
   private events: PersistedEvent[] = [];
@@ -159,6 +161,23 @@ export class BoardHub extends DurableObject<Env> {
     return this.ledger.getRecentChanges(snap, opts);
   }
 
+  /** RPC：后台运维监控指标（150s 巡检状态、SQLite 账本行数与大小） */
+  async opsStats(): Promise<OpsHealthStats> {
+    const summary = this.ledger.getOpsSummary(Date.now());
+    const nextAlarmAt = await this.ctx.storage.getAlarm();
+    return {
+      pollIntervalSec: IDLE_POLL_INTERVAL_MS / 1000,
+      pushIntervalSec: PUSH_INTERVAL_MS / 1000,
+      lastCheckedAt: this.checkedAt || null,
+      lastSnapshotAt: this.at || null,
+      lastRefreshMs: this.lastRefreshMs,
+      nextAlarmAt: nextAlarmAt ?? null,
+      historyPointCount: this.points.length,
+      dbSizeBytes: this.ctx.storage.sql.databaseSize,
+      ...summary,
+    };
+  }
+
   /** RPC：全局 single-flight 刷新并广播；非强制且仍在新鲜期内直接返回热缓存 */
   async refresh(force = false): Promise<HubCacheEntry> {
     await this.ensureAlarmArmed();
@@ -174,9 +193,11 @@ export class BoardHub extends DurableObject<Env> {
   }
 
   private async doRefresh(): Promise<HubCacheEntry> {
+    const t0 = Date.now();
     const sockets = this.ctx.getWebSockets();
     const snap = await getSnapshot({ force: true });
     const now = Date.now();
+    this.lastRefreshMs = Math.max(1, now - t0);
     const nextDigest = computeSnapshotDigest(snap);
     const kv = this.ctx.storage.kv;
 
@@ -427,6 +448,7 @@ const api = createApi<HonoEnv>({
     };
   },
   online: (c) => hubOf(c.env).online(),
+  opsStats: (c) => hubOf(c.env).opsStats(),
   mcpSource: (c) => ({
     getSnapshot: async () => (await readGlobalSnapshot(c.env, c.executionCtx, false)).snap,
     getHistory: () => hubOf(c.env).history(),

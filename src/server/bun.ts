@@ -12,7 +12,7 @@ import {
   mergeHistoryEvents,
 } from '../shared/history.ts';
 import { diffSnapshots } from '../shared/insights.ts';
-import type { HistoryPayload, HistoryPoint, OnlineInfo, PersistedEvent, Snapshot, StreamHeartbeat } from '../shared/types.ts';
+import type { HistoryPayload, HistoryPoint, OnlineInfo, OpsHealthStats, PersistedEvent, Snapshot, StreamHeartbeat } from '../shared/types.ts';
 import { createApi } from './app.ts';
 import { ChangeLedger, type SqlDriver } from './ledger.ts';
 import { errMsg, getSnapshot } from './upstream.ts';
@@ -76,6 +76,7 @@ const ledger = new ChangeLedger(bunSqliteDriver(ledgerPath), Math.round(IDLE_POL
 const TOPIC = 'ict-board';
 const clientCount = () => server.subscriberCount(TOPIC);
 let lastPush: number | null = null;
+let lastRefreshMs: number | null = null;
 let latest: Snapshot | null = null;
 let latestGz: Uint8Array | null = null;
 let latestDigest = '';
@@ -107,8 +108,10 @@ function scheduleTick(delayMs?: number) {
 async function tick() {
   timer = null;
   try {
-    const now = Date.now();
+    const t0 = Date.now();
     const snap = await getSnapshot({ force: true });
+    const now = Date.now();
+    lastRefreshMs = Math.max(1, now - t0);
     const changed = recordSnapshot(snap, now);
     lastPush = now;
     if (!changed && latestGz) {
@@ -180,6 +183,17 @@ const api = createApi({
       })
     : undefined,
   online: async (): Promise<OnlineInfo> => ({ sockets: clientCount(), lastPush, intervalMs: PUSH_INTERVAL_MS }),
+  opsStats: async (): Promise<OpsHealthStats> => ({
+    pollIntervalSec: Math.round(IDLE_POLL_INTERVAL_MS / 1000),
+    pushIntervalSec: Math.round(PUSH_INTERVAL_MS / 1000),
+    lastCheckedAt: lastPush,
+    lastSnapshotAt: latest ? Date.parse(latest.generatedAt) || null : null,
+    lastRefreshMs,
+    nextAlarmAt: null,
+    historyPointCount: historyPoints.length,
+    dbSizeBytes: null,
+    ...ledger.getOpsSummary(Date.now()),
+  }),
 });
 
 const app = new Hono().use('/api/*', compress()).route('/', api);

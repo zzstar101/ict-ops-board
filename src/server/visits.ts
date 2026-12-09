@@ -19,13 +19,15 @@ interface DayBucket {
   csv: number;
   out: number;
   team: number;
+  mcp: number;
   boards: Record<string, number>;
+  mcpTools: Record<string, number>;
   refs: Record<string, number>;
   geo: Record<string, number>;
   dev: Record<string, number>;
 }
 
-const HIT_KINDS: readonly HitKind[] = ['pv', 'board', 'csv', 'out', 'team'];
+const HIT_KINDS: readonly HitKind[] = ['pv', 'board', 'csv', 'out', 'team', 'mcp'];
 const MAX_UV_PER_DAY = 50_000;
 const MAX_KEYS = 200;
 
@@ -68,7 +70,9 @@ const emptyBucket = (): DayBucket => ({
   csv: 0,
   out: 0,
   team: 0,
+  mcp: 0,
   boards: {},
+  mcpTools: {},
   refs: {},
   geo: {},
   dev: {},
@@ -151,6 +155,11 @@ export class VisitStats {
       case 'team':
         b.team += 1;
         break;
+      case 'mcp':
+        b.mcp = (b.mcp || 0) + 1;
+        if (!b.mcpTools) b.mcpTools = {};
+        bump(b.mcpTools, evt.t || 'rpc');
+        break;
     }
 
     await this.kv.put(`d:${day}`, b);
@@ -159,24 +168,26 @@ export class VisitStats {
 
   async summary(days: number, online = 0, now = Date.now()): Promise<StatsSummary> {
     const series: StatsDay[] = [];
-    const merged = { boards: {}, refs: {}, geo: {}, dev: {} } as Record<
-      'boards' | 'refs' | 'geo' | 'dev',
+    const merged = { boards: {}, mcpTools: {}, refs: {}, geo: {}, dev: {} } as Record<
+      'boards' | 'mcpTools' | 'refs' | 'geo' | 'dev',
       Record<string, number>
     >;
-    const totals = { pv: 0, uvDaySum: 0, uvPeak: 0, csv: 0, out: 0, team: 0 };
+    const totals = { pv: 0, uvDaySum: 0, uvPeak: 0, csv: 0, out: 0, team: 0, mcp: 0 };
     let last: DayBucket = emptyBucket();
 
     for (let i = days - 1; i >= 0; i--) {
       const day = dayKey(now - i * 86_400_000);
       const b = await this.load(day);
       last = b;
-      series.push({ day, pv: b.pv, uv: b.uv, csv: b.csv, out: b.out, team: b.team });
+      const mcp = b.mcp || 0;
+      series.push({ day, pv: b.pv, uv: b.uv, csv: b.csv, out: b.out, team: b.team, mcp });
       totals.pv += b.pv;
       totals.uvDaySum += b.uv;
       totals.uvPeak = Math.max(totals.uvPeak, b.uv);
       totals.csv += b.csv;
       totals.out += b.out;
       totals.team += b.team;
+      totals.mcp += mcp;
       for (const k of Object.keys(merged) as (keyof typeof merged)[]) {
         for (const [kk, vv] of Object.entries(b[k] || {})) merged[k][kk] = (merged[k][kk] || 0) + vv;
       }
@@ -196,6 +207,7 @@ export class VisitStats {
       totals,
       boards: top(merged.boards),
       todayBoards: top(last.boards),
+      mcpTools: top(merged.mcpTools),
       refs: top(merged.refs),
       geo: top(merged.geo),
       dev: top(merged.dev),

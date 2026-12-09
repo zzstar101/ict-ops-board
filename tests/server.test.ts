@@ -228,6 +228,22 @@ describe('HTTP API, CSV & MCP integration', () => {
       changes: teamHistoryFixture.problemChanges,
       sandbagAlerts: [],
     };
+    const opsFixture = {
+      pollIntervalSec: 150,
+      pushIntervalSec: 30,
+      lastCheckedAt: Date.parse('2026-11-25T09:00:00.000Z'),
+      lastSnapshotAt: Date.parse('2026-11-25T09:00:00.000Z'),
+      lastRefreshMs: 420,
+      nextAlarmAt: Date.parse('2026-11-25T09:02:30.000Z'),
+      trackedSince: Date.parse('2026-11-25T08:00:00.000Z'),
+      problemChangeCount: 1,
+      totalChangeCount: 2,
+      peakCount: 2,
+      historyPointCount: 1,
+      changes24h: 1,
+      dbSizeBytes: 65536,
+      signalBreakdown: [{ name: 'crown', count: 1 }],
+    };
     const api = createApi({
       runtime: 'bun',
       pushIntervalMs: 30_000,
@@ -236,6 +252,7 @@ describe('HTTP API, CSV & MCP integration', () => {
       history: async () => historyFixture,
       teamHistory: async () => teamHistoryFixture,
       recentChanges: async () => changesFixture,
+      opsStats: async () => opsFixture,
       stats: () => ({ backend: stats, key: 'secret-key', ctx: { ua: 'Mozilla/5.0', ip: '1.2.3.4', geo: 'CN' } }),
       mcpSource: {
         getSnapshot: async () => snap,
@@ -292,6 +309,10 @@ describe('HTTP API, CSV & MCP integration', () => {
     expect(authRes.status).toBe(200);
     const summary = (await authRes.json()) as any;
     expect(summary.today.pv).toBe(1);
+    expect(summary.ops.pollIntervalSec).toBe(150);
+    expect(summary.ops.problemChangeCount).toBe(1);
+    expect(summary.ops.dbSizeBytes).toBe(65536);
+    expect(summary.ops.signalBreakdown).toEqual([{ name: 'crown', count: 1 }]);
 
     // MCP Client over StreamableHTTP via in-memory fetch
     const customFetch = ((input: RequestInfo | URL, init?: RequestInit) => {
@@ -347,5 +368,17 @@ describe('HTTP API, CSV & MCP integration', () => {
     } finally {
       await client.close();
     }
+
+    // Verify MCP calls were counted in stats
+    await Bun.sleep(10);
+    const afterMcpRes = await api.request('/api/stats', { headers: { Authorization: 'Bearer secret-key' } });
+    expect(afterMcpRes.status).toBe(200);
+    const afterMcp = (await afterMcpRes.json()) as any;
+    expect(afterMcp.today.mcp).toBeGreaterThanOrEqual(6);
+    expect(afterMcp.totals.mcp).toBe(afterMcp.today.mcp);
+    const toolNames = (afterMcp.mcpTools as Array<{ name: string; count: number }>).map((x) => x.name);
+    expect(toolNames).toContain('ict_list_boards');
+    expect(toolNames).toContain('ict_get_team');
+    expect(toolNames).toContain('ict_team_history');
   });
 });

@@ -7,6 +7,7 @@ import type {
   HistoryPayload,
   HitEvent,
   OnlineInfo,
+  OpsHealthStats,
   Snapshot,
   StatsSummary,
   TeamHistoryPayload,
@@ -36,6 +37,7 @@ export interface ApiOptions<E extends Env> {
   ) => Promise<ChangesPayload>;
   stats?: (c: Context<E>) => { backend: StatsBackend; key: string; ctx: HitContext } | null;
   online?: (c: Context<E>) => Promise<OnlineInfo>;
+  opsStats?: (c: Context<E>) => Promise<OpsHealthStats>;
   mcpSource?: McpDataSource | ((c: Context<E>) => McpDataSource);
 }
 
@@ -71,7 +73,27 @@ export function createApi<E extends Env = Env>(opts: ApiOptions<E>) {
     if (!c.res.headers.has('Cache-Control')) c.res.headers.set('Cache-Control', 'no-store');
   });
 
-  api.all('/mcp', (c) => {
+  api.all('/mcp', async (c) => {
+    const s = opts.stats?.(c);
+    if (s && c.req.method === 'POST') {
+      try {
+        const peek = (await c.req.raw.clone().json().catch(() => null)) as
+          | { method?: string; params?: { name?: string } }
+          | null;
+        const label =
+          peek?.method === 'tools/call' && typeof peek.params?.name === 'string'
+            ? peek.params.name.slice(0, 48)
+            : typeof peek?.method === 'string'
+              ? peek.method.slice(0, 48)
+              : 'rpc';
+        const hitPromise = s.backend.hit({ k: 'mcp', t: label }, s.ctx).catch(() => undefined);
+        const execCtx = (c as unknown as { executionCtx?: { waitUntil(p: Promise<unknown>): void } }).executionCtx;
+        if (execCtx?.waitUntil) execCtx.waitUntil(hitPromise);
+        else void hitPromise;
+      } catch {
+        /* ignore */
+      }
+    }
     const src = typeof opts.mcpSource === 'function' ? opts.mcpSource(c) : (opts.mcpSource ?? defaultMcpDataSource);
     return handleMcpRequest(c.req.raw, src);
   });
@@ -230,8 +252,12 @@ export function createApi<E extends Env = Env>(opts: ApiOptions<E>) {
   api.get('/stats', async (c) => {
     const s = opts.stats?.(c);
     if (!s || !safeEqual(statsKeyOf(c), s.key)) return c.json({ error: 'not found' }, 404);
-    const online = opts.online ? ((await opts.online(c).catch(() => null))?.sockets ?? 0) : 0;
-    return c.json(await s.backend.summary(clampDays(c.req.query('days')), online));
+    const [onlineRes, opsRes] = await Promise.all([
+      opts.online ? opts.online(c).catch(() => null) : Promise.resolve(null),
+      opts.opsStats ? opts.opsStats(c).catch(() => undefined) : Promise.resolve(undefined),
+    ]);
+    const summary = await s.backend.summary(clampDays(c.req.query('days')), onlineRes?.sockets ?? 0);
+    return c.json(opsRes ? { ...summary, ops: opsRes } : summary);
   });
 
   api.notFound((c) => c.json({ error: 'unknown endpoint' }, 404));

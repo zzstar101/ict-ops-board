@@ -1,8 +1,11 @@
 import { Link } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
-import { fmtInt, fmtPct } from '../../shared/format.ts';
-import type { NamedCount, StatsSummary } from '../../shared/types.ts';
+import { useCallback, useEffect, useState } from 'react';
+import { fmtInt, fmtPct, fmtTime, timeAgo } from '../../shared/format.ts';
+import type { ChangeSignal, NamedCount, OpsHealthStats, StatsSummary } from '../../shared/types.ts';
+import { SIGNAL_META } from '../components/ui.tsx';
 import { fetchStats } from '../lib/api.ts';
+import { useNow } from '../lib/hooks.ts';
+import { cycleThemeMode, useThemeMode } from '../lib/theme.ts';
 
 const KEY_STORE = 'ict-ops:stats-key';
 
@@ -13,13 +16,44 @@ const DEV_LABELS: Record<string, string> = {
   bot: '爬虫 / 脚本',
 };
 
+function fmtBytes(bytes: number | null): string {
+  if (bytes == null || !Number.isFinite(bytes)) return '—';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+/** 从 URL hash (#key=...) 或 query (?key=...) 提取直达密钥并立刻从地址栏抹除，避免泄露 */
+function readInitialKey(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const searchParams = new URLSearchParams(window.location.search);
+    const fromUrl = (hashParams.get('key') || searchParams.get('key') || '').trim();
+    if (fromUrl) {
+      sessionStorage.setItem(KEY_STORE, fromUrl);
+      window.history.replaceState(null, '', window.location.pathname);
+      return fromUrl;
+    }
+    return sessionStorage.getItem(KEY_STORE) || '';
+  } catch {
+    return '';
+  }
+}
+
 export function StatsPage() {
-  const [key, setKey] = useState(() => (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(KEY_STORE) || '' : ''));
+  const [key, setKey] = useState(readInitialKey);
   const [input, setInput] = useState(key);
   const [days, setDays] = useState(14);
   const [data, setData] = useState<StatsSummary | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [tick, setTick] = useState(0);
+  const theme = useThemeMode();
+  const now = useNow(5_000);
+
+  const load = useCallback(() => setTick((n) => n + 1), []);
 
   useEffect(() => {
     if (!key) return;
@@ -33,34 +67,81 @@ export function StatsPage() {
     return () => {
       alive = false;
     };
-  }, [key, days]);
+  }, [key, days, tick]);
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     const clean = input.trim();
-    sessionStorage.setItem(KEY_STORE, clean);
+    try {
+      sessionStorage.setItem(KEY_STORE, clean);
+    } catch {
+      /* ignore */
+    }
     setKey(clean);
+  };
+
+  const logout = () => {
+    try {
+      sessionStorage.removeItem(KEY_STORE);
+    } catch {
+      /* ignore */
+    }
+    setKey('');
+    setInput('');
+    setData(null);
+    setErr(null);
+  };
+
+  const copyDirectLink = async () => {
+    if (!key) return;
+    const url = `${window.location.origin}${window.location.pathname}#key=${encodeURIComponent(key)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      /* ignore */
+    }
   };
 
   const maxPv = data ? Math.max(1, ...data.series.map((s) => s.pv)) : 1;
 
   return (
     <div className="min-h-dvh">
-      <title>访问统计 - ICT 算子赛实时看板</title>
-      <header className="border-b border-[var(--rule)] bg-[var(--surface)]">
-        <div className="mx-auto flex h-13 max-w-[1040px] items-center justify-between px-4 sm:px-6">
+      <title>后台数据统计 - ICT 算子赛实时看板</title>
+      <header className="sticky top-0 z-20 border-b border-[var(--rule)] bg-[var(--surface)]/92 backdrop-blur-md">
+        <div className="mx-auto flex h-13 max-w-[1120px] items-center justify-between gap-2 px-4 sm:px-6">
           <Link to="/" search={{}} className="text-sm font-semibold text-[var(--ink)] hover:text-[var(--signal)]">
             ← 返回榜单
           </Link>
-          <span className="num text-xs text-[var(--ink-3)]">匿名聚合统计</span>
+          <div className="flex items-center gap-1.5">
+            {data && (
+              <>
+                <button type="button" onClick={load} disabled={loading} className="editorial-btn px-2.5 py-1 text-xs">
+                  {loading ? '刷新中…' : '刷新'}
+                </button>
+                <button type="button" onClick={copyDirectLink} className="editorial-btn px-2.5 py-1 text-xs">
+                  {copied ? '已复制直达链接' : '复制直达链接'}
+                </button>
+                <button type="button" onClick={logout} className="editorial-btn px-2.5 py-1 text-xs">
+                  退出
+                </button>
+              </>
+            )}
+            <button type="button" onClick={cycleThemeMode} className="editorial-btn px-2.5 py-1 text-xs">
+              {theme === 'system' ? '自动' : theme === 'light' ? '浅色' : '暗色'}
+            </button>
+          </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1040px] space-y-5 px-4 py-8 sm:px-6">
+      <main className="mx-auto max-w-[1120px] space-y-5 px-4 py-8 sm:px-6">
         {!key || err ? (
           <form onSubmit={submit} className="editorial-panel mx-auto max-w-md space-y-3 p-5">
-            <h1 className="text-base font-semibold text-[var(--ink)]">访问统计密钥</h1>
-            <p className="text-xs text-[var(--ink-2)]">需配置服务端环境变量 <code className="num">STATS_KEY</code> 后可用。</p>
+            <h1 className="text-base font-semibold text-[var(--ink)]">后台数据统计密钥</h1>
+            <p className="text-xs text-[var(--ink-2)]">
+              需配置服务端环境变量 <code className="num">STATS_KEY</code> 后可用；也支持使用 <code className="num">/stats#key=...</code> 直达链接自动登录。
+            </p>
             {err && <div className="text-xs text-[var(--signal)]">鉴权或请求失败：{err}</div>}
             <input
               type="password"
@@ -77,8 +158,11 @@ export function StatsPage() {
           <div className="editorial-panel p-8 text-center text-sm text-[var(--ink-2)]">加载中…</div>
         ) : data ? (
           <>
-            <div className="flex items-center justify-between">
-              <h1 className="text-lg font-semibold text-[var(--ink)]">近 {data.days} 天访问概况</h1>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h1 className="text-lg font-semibold text-[var(--ink)]">运维与访问统计后台（近 {data.days} 天）</h1>
+                <p className="text-xs text-[var(--ink-3)]">匿名聚合统计，不存原始 IP 与 Cookie</p>
+              </div>
               <div className="flex gap-1.5">
                 {[7, 14, 30].map((d) => (
                   <button
@@ -94,30 +178,50 @@ export function StatsPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {/* Traffic & MCP KPIs */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
               <div className="editorial-panel p-4">
                 <div className="text-xs text-[var(--ink-2)]">当前在线 WS</div>
-                <div className="num mt-1 text-2xl font-light">{fmtInt(data.online)}</div>
+                <div className="num mt-1 text-2xl font-light text-[var(--pass)]">{fmtInt(data.online)}</div>
+                <div className="num mt-0.5 text-[11px] text-[var(--ink-3)]">实时连接终端</div>
               </div>
               <div className="editorial-panel p-4">
                 <div className="text-xs text-[var(--ink-2)]">今日 PV / UV</div>
                 <div className="num mt-1 text-2xl font-light">
-                  {fmtInt(data.today.pv)} / {fmtInt(data.today.uv)}
+                  {fmtInt(data.today.pv)} <span className="text-sm text-[var(--ink-3)]">/ {fmtInt(data.today.uv)}</span>
                 </div>
+                <div className="num mt-0.5 text-[11px] text-[var(--ink-3)]">{data.today.day}</div>
               </div>
               <div className="editorial-panel p-4">
-                <div className="text-xs text-[var(--ink-2)]">区间总 PV / 日 UV 峰值</div>
+                <div className="text-xs text-[var(--ink-2)]">区间总 PV / 日 UV 峰</div>
                 <div className="num mt-1 text-2xl font-light">
                   {fmtInt(data.totals.pv)} <span className="text-sm text-[var(--ink-3)]">/ {fmtInt(data.totals.uvPeak)}</span>
                 </div>
+                <div className="num mt-0.5 text-[11px] text-[var(--ink-3)]">累计 UV·日 {fmtInt(data.totals.uvDaySum)}</div>
               </div>
               <div className="editorial-panel p-4">
-                <div className="text-xs text-[var(--ink-2)]">队伍诊断 / CSV / 外链</div>
+                <div className="text-xs text-[var(--ink-2)]">MCP 调用（今日 / 区间）</div>
+                <div className="num mt-1 text-2xl font-light text-[var(--signal)]">
+                  {fmtInt(data.today.mcp)} <span className="text-sm text-[var(--ink-3)]">/ {fmtInt(data.totals.mcp)}</span>
+                </div>
+                <div className="num mt-0.5 text-[11px] text-[var(--ink-3)]">{data.mcpTools.length} 个活跃工具</div>
+              </div>
+              <div className="editorial-panel p-4 max-sm:col-span-2">
+                <div className="text-xs text-[var(--ink-2)]">诊断 / CSV / 外链</div>
                 <div className="num mt-1 text-2xl font-light">
-                  {fmtInt(data.totals.team)} <span className="text-sm text-[var(--ink-3)]">/ {fmtInt(data.totals.csv)} / {fmtInt(data.totals.out)}</span>
+                  {fmtInt(data.totals.team)}{' '}
+                  <span className="text-sm text-[var(--ink-3)]">
+                    / {fmtInt(data.totals.csv)} / {fmtInt(data.totals.out)}
+                  </span>
+                </div>
+                <div className="num mt-0.5 text-[11px] text-[var(--ink-3)]">
+                  今日 {fmtInt(data.today.team)} / {fmtInt(data.today.csv)} / {fmtInt(data.today.out)}
                 </div>
               </div>
             </div>
+
+            {/* 150s Polling & DO SQLite Ledger Health */}
+            {data.ops && <OpsHealthSection ops={data.ops} now={now} />}
 
             {/* Daily PV / UV Series Chart */}
             {data.series.length > 0 && (
@@ -143,7 +247,7 @@ export function StatsPage() {
                       <div
                         key={s.day}
                         className="group relative flex h-full flex-1 items-end justify-center"
-                        title={`${s.day}：PV ${fmtInt(s.pv)} · UV ${fmtInt(s.uv)} · 诊断 ${fmtInt(s.team)} · CSV ${fmtInt(s.csv)}`}
+                        title={`${s.day}：PV ${fmtInt(s.pv)} · UV ${fmtInt(s.uv)} · MCP ${fmtInt(s.mcp)} · 诊断 ${fmtInt(s.team)} · CSV ${fmtInt(s.csv)}`}
                       >
                         <div
                           className="w-full rounded-t-[2px] bg-[var(--ink)]/25 transition-opacity group-hover:opacity-90"
@@ -166,6 +270,7 @@ export function StatsPage() {
             )}
 
             <div className="grid gap-4 md:grid-cols-2">
+              <BreakdownCard title="MCP 工具调用排行" items={data.mcpTools} />
               <BreakdownCard title="热门榜单 / 视图" items={data.boards} />
               <BreakdownCard title="访问来源" items={data.refs} />
               <BreakdownCard title="访问地区（Cloudflare Geo）" items={data.geo} />
@@ -173,11 +278,84 @@ export function StatsPage() {
                 title="设备分布"
                 items={data.dev.map((d) => ({ name: DEV_LABELS[d.name] ?? d.name, count: d.count }))}
               />
+              {data.ops && (
+                <BreakdownCard
+                  title="150s 行为信号分布（累计）"
+                  items={data.ops.signalBreakdown.map((s) => ({
+                    name: SIGNAL_META[s.name as ChangeSignal]?.label ?? s.name,
+                    count: s.count,
+                  }))}
+                />
+              )}
             </div>
           </>
         ) : null}
       </main>
     </div>
+  );
+}
+
+function OpsHealthSection({ ops, now }: { ops: OpsHealthStats; now: number }) {
+  const nextSec = ops.nextAlarmAt != null ? Math.max(0, Math.round((ops.nextAlarmAt - now) / 1000)) : null;
+  return (
+    <section className="editorial-panel p-4">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="size-2 rounded-full bg-[var(--pass)] pulse-live" />
+          <h2 className="text-sm font-semibold text-[var(--ink)]">150s 巡检与行为账本健康度</h2>
+        </div>
+        <span className="num text-[11px] text-[var(--ink-3)]">
+          在线 {ops.pushIntervalSec}s 推流 / 无人 {ops.pollIntervalSec}s 巡检 · 5min Cron 保活
+          {ops.trackedSince ? ` · 始于 ${fmtTime(ops.trackedSince)}` : ''}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="rounded-lg border border-[var(--rule)] bg-[var(--paper)] px-3 py-2.5">
+          <div className="text-[11px] text-[var(--ink-3)]">最近巡检</div>
+          <div className="num mt-0.5 text-base font-semibold text-[var(--ink)]">
+            {ops.lastCheckedAt ? timeAgo(ops.lastCheckedAt, now) : '—'}
+          </div>
+          <div className="num text-[10.5px] text-[var(--ink-3)]">
+            {ops.lastRefreshMs != null ? `抓榜耗时 ${fmtInt(ops.lastRefreshMs)} ms` : '待采集'}
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-[var(--rule)] bg-[var(--paper)] px-3 py-2.5">
+          <div className="text-[11px] text-[var(--ink-3)]">下次 DO Alarm</div>
+          <div className="num mt-0.5 text-base font-semibold text-[var(--pass)]">
+            {nextSec != null ? `${nextSec}s 后` : '未挂起'}
+          </div>
+          <div className="num text-[10.5px] text-[var(--ink-3)]">
+            {ops.nextAlarmAt ? fmtTime(ops.nextAlarmAt, true) : 'Cron 将自动唤醒'}
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-[var(--rule)] bg-[var(--paper)] px-3 py-2.5">
+          <div className="text-[11px] text-[var(--ink-3)]">单题变动流水</div>
+          <div className="num mt-0.5 text-base font-semibold text-[var(--ink)]">{fmtInt(ops.problemChangeCount)}</div>
+          <div className="num text-[10.5px] text-[var(--pass)]">近 24h +{fmtInt(ops.changes24h)}</div>
+        </div>
+
+        <div className="rounded-lg border border-[var(--rule)] bg-[var(--paper)] px-3 py-2.5">
+          <div className="text-[11px] text-[var(--ink-3)]">总榜轨迹行数</div>
+          <div className="num mt-0.5 text-base font-semibold text-[var(--ink)]">{fmtInt(ops.totalChangeCount)}</div>
+          <div className="num text-[10.5px] text-[var(--ink-3)]">趋势点 {fmtInt(ops.historyPointCount)} 个</div>
+        </div>
+
+        <div className="rounded-lg border border-[var(--rule)] bg-[var(--paper)] px-3 py-2.5">
+          <div className="text-[11px] text-[var(--ink-3)]">追踪峰值条数</div>
+          <div className="num mt-0.5 text-base font-semibold text-[var(--ink)]">{fmtInt(ops.peakCount)}</div>
+          <div className="num text-[10.5px] text-[var(--ink-3)]">队 × 算子历史最高</div>
+        </div>
+
+        <div className="rounded-lg border border-[var(--rule)] bg-[var(--paper)] px-3 py-2.5">
+          <div className="text-[11px] text-[var(--ink-3)]">DO SQLite 体积</div>
+          <div className="num mt-0.5 text-base font-semibold text-[var(--ink)]">{fmtBytes(ops.dbSizeBytes)}</div>
+          <div className="num text-[10.5px] text-[var(--ink-3)]">上限 10 GB</div>
+        </div>
+      </div>
+    </section>
   );
 }
 

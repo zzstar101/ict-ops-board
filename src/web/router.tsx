@@ -45,8 +45,10 @@ export interface BoardSearch {
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 80) : undefined);
 
 function AppLayout() {
-  const isMcp = useRouterState({ select: (s) => s.matches.some((m) => m.routeId === '/mcp') });
-  return isMcp ? (
+  const standalone = useRouterState({
+    select: (s) => s.matches.some((m) => m.routeId === '/mcp' || m.routeId === '/stats'),
+  });
+  return standalone ? (
     <Outlet />
   ) : (
     <LiveProvider>

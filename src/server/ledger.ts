@@ -819,4 +819,29 @@ export class ChangeLedger {
       sandbagAlerts,
     };
   }
+
+  /** 运维后台统计：账本行数、24h 变动量与行为信号分布 */
+  getOpsSummary(now = Date.now()) {
+    const problemChangeCount = Number(
+      this.db.query<{ c: number }>('SELECT COUNT(*) AS c FROM problem_changes')[0]?.c ?? 0,
+    );
+    const totalChangeCount = Number(
+      this.db.query<{ c: number }>('SELECT COUNT(*) AS c FROM team_total_changes')[0]?.c ?? 0,
+    );
+    const changes24h = Number(
+      this.db.query<{ c: number }>('SELECT COUNT(*) AS c FROM problem_changes WHERE detected_at >= ?', now - 86_400_000)[0]
+        ?.c ?? 0,
+    );
+    const sigRows = this.db.query<{ signal: string; c: number }>(
+      'SELECT signal, COUNT(*) AS c FROM problem_changes GROUP BY signal ORDER BY c DESC',
+    );
+    return {
+      trackedSince: this.trackedSince,
+      problemChangeCount,
+      totalChangeCount,
+      peakCount: this.peakCache.size,
+      changes24h,
+      signalBreakdown: sigRows.map((r) => ({ name: String(r.signal), count: Number(r.c) })),
+    };
+  }
 }

@@ -182,8 +182,8 @@ export interface HealthInfo {
   stats: boolean;
 }
 
-/** 前端打点事件（/api/hit，sendBeacon text/plain） */
-export type HitKind = 'pv' | 'board' | 'csv' | 'out' | 'team';
+/** 前端 / 服务端打点事件（/api/hit，sendBeacon text/plain） */
+export type HitKind = 'pv' | 'board' | 'csv' | 'out' | 'team' | 'mcp';
 export interface HitEvent {
   k: HitKind;
   t?: string;
@@ -197,11 +197,29 @@ export interface StatsDay {
   csv: number;
   out: number;
   team: number;
+  mcp: number;
 }
 
 export interface NamedCount {
   name: string;
   count: number;
+}
+
+export interface OpsHealthStats {
+  pollIntervalSec: number;
+  pushIntervalSec: number;
+  lastCheckedAt: number | null;
+  lastSnapshotAt: number | null;
+  lastRefreshMs: number | null;
+  nextAlarmAt: number | null;
+  trackedSince: number | null;
+  problemChangeCount: number;
+  totalChangeCount: number;
+  peakCount: number;
+  historyPointCount: number;
+  changes24h: number;
+  dbSizeBytes: number | null;
+  signalBreakdown: NamedCount[];
 }
 
 export interface StatsSummary {
@@ -216,13 +234,16 @@ export interface StatsSummary {
     csv: number;
     out: number;
     team: number;
+    mcp: number;
   };
   boards: NamedCount[];
   todayBoards: NamedCount[];
+  mcpTools: NamedCount[];
   refs: NamedCount[];
   geo: NamedCount[];
   dev: NamedCount[];
   online: number;
+  ops?: OpsHealthStats;
 }
 
 /** 持久化历史采样点（用于分数线趋势与各题 tbest 收敛曲线） */

@@ -19,6 +19,8 @@ const patched = renderPagesHtml(html, LIVE_ORIGIN);
 await Bun.write(htmlPath, patched);
 await mkdir(`${OUT}/mcp`, { recursive: true });
 await Bun.write(`${OUT}/mcp/index.html`, renderPagesHtml(html, LIVE_ORIGIN, 1));
+await mkdir(`${OUT}/stats`, { recursive: true });
+await Bun.write(`${OUT}/stats/index.html`, renderPagesHtml(html, LIVE_ORIGIN, 1));
 await Bun.write(`${OUT}/404.html`, patched);
 await Bun.write(`${OUT}/.nojekyll`, '');
 
