@@ -182,8 +182,8 @@ export function ProblemBoardView({
 
   return (
     <div className="space-y-4">
-      {/* Operator Selector Grid */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+      {/* Operator Selector Strip (horizontal swipe on mobile, 5-col grid on desktop) */}
+      <div className="no-scrollbar flex snap-x gap-2 overflow-x-auto pb-1 sm:grid sm:grid-cols-5 sm:overflow-visible sm:pb-0">
         {snap.problems.map((pb) => {
           const active = pb.meta.slug === board.meta.slug;
           const top = pb.rows[0];
@@ -199,7 +199,7 @@ export function ProblemBoardView({
                 setSortAsc(false);
               }}
               className={cx(
-                'cursor-pointer rounded-lg border px-3 py-2 text-left transition-colors',
+                'w-[136px] shrink-0 snap-start cursor-pointer rounded-lg border px-2.5 py-2 text-left transition-colors sm:w-auto sm:px-3',
                 active
                   ? 'border-[var(--signal)] bg-[var(--surface)] shadow-[inset_0_0_0_1px_var(--signal)]'
                   : 'border-[var(--rule)] bg-[var(--surface)] hover:border-[var(--rule-strong)]',
@@ -209,13 +209,13 @@ export function ProblemBoardView({
                 <span className="truncate text-xs font-semibold text-[var(--ink)]">{pb.meta.title}</span>
                 <DifficultyBadge difficulty={pb.meta.difficulty} compact />
               </div>
-              <div className="mt-2 h-[3px] w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
+              <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-[var(--surface-muted)] sm:mt-2">
                 <div
                   className={active ? 'h-full bg-[var(--signal)]' : 'h-full bg-[var(--ink-2)]'}
                   style={{ width: `${passPct}%` }}
                 />
               </div>
-              <div className="num mt-1.5 flex items-center justify-between text-[10.5px] text-[var(--ink-3)]">
+              <div className="num mt-1 flex items-center justify-between text-[10.5px] text-[var(--ink-3)] sm:mt-1.5">
                 <span className="text-[var(--ink-2)]">{top && top.score > 0 ? fmtScore(top.score) : '—'}</span>
                 <span>{fmtInt(pb.reportedTotal || pb.rows.length)} 队</span>
               </div>
@@ -225,7 +225,7 @@ export function ProblemBoardView({
       </div>
 
       {/* Selected Problem Editorial Header */}
-      <div className="editorial-panel px-4 py-3.5">
+      <div className="editorial-panel px-3 py-3 sm:px-4 sm:py-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -284,9 +284,9 @@ export function ProblemBoardView({
           </div>
         </div>
 
-        {/* 5 个公开用例 tbest 持有者溯源条 */}
+        {/* 5 个公开用例 tbest 持有者溯源条（移动端单行横滑，桌面 5 列） */}
         {caseLeaders.some((c) => c.holders.length > 0) && (
-          <div className="mt-3 grid grid-cols-1 gap-1.5 border-t border-[var(--rule)] pt-3 sm:grid-cols-5">
+          <div className="no-scrollbar mt-3 flex gap-1.5 overflow-x-auto border-t border-[var(--rule)] pt-3 pb-0.5 sm:grid sm:grid-cols-5 sm:overflow-visible sm:pb-0">
             {caseLeaders.map((cl, idx) => {
               const first = cl.holders[0];
               const sortId: ProbSortKey = `case:${idx}`;
@@ -295,7 +295,7 @@ export function ProblemBoardView({
                 <div
                   key={cl.id}
                   className={cx(
-                    'rounded-md border px-2.5 py-1.5 text-[11px] transition-colors',
+                    'w-[144px] shrink-0 rounded-md border px-2.5 py-1.5 text-[11px] transition-colors sm:w-auto',
                     activeSort
                       ? 'border-[var(--signal)] bg-[var(--signal-surface)]'
                       : 'border-[var(--rule)] bg-[var(--paper)]',
@@ -362,8 +362,8 @@ export function ProblemBoardView({
       )}
 
       {/* Search & Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <SearchBox
             value={query}
             onValue={(q) => {
@@ -371,33 +371,57 @@ export function ProblemBoardView({
               setLimit(100);
             }}
             placeholder="搜索队名 / 提交者昵称 / ID"
-            className="w-60 sm:w-64"
+            className="w-full sm:w-64"
             ariaLabel="搜索单题排行榜"
           />
-          {failedCount > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {failedCount > 0 && (
+              <button
+                type="button"
+                aria-pressed={hideFailed}
+                onClick={() => {
+                  setHideFailed((v) => !v);
+                  setLimit(100);
+                }}
+                className="editorial-btn px-2.5 py-1 text-xs"
+              >
+                隐藏未过 ({failedCount})
+              </button>
+            )}
             <button
               type="button"
-              aria-pressed={hideFailed}
+              aria-pressed={onlyStarred}
               onClick={() => {
-                setHideFailed((v) => !v);
+                setOnlyStarred((v) => !v);
                 setLimit(100);
               }}
               className="editorial-btn px-2.5 py-1 text-xs"
             >
-              隐藏未过 ({failedCount})
+              仅看关注{starSet.size ? ` (${starSet.size})` : ''}
             </button>
-          )}
-          <button
-            type="button"
-            aria-pressed={onlyStarred}
-            onClick={() => {
-              setOnlyStarred((v) => !v);
-              setLimit(100);
-            }}
-            className="editorial-btn px-2.5 py-1 text-xs"
-          >
-            仅看关注{starSet.size ? ` (${starSet.size})` : ''}
-          </button>
+            <select
+              value={sortKey}
+              onChange={(e) => {
+                const next = e.target.value as ProbSortKey;
+                setSortKey(next);
+                setSortAsc(next.startsWith('case:'));
+                setLimit(100);
+              }}
+              aria-label="单题排序方式"
+              className="editorial-input py-1 text-xs md:hidden"
+            >
+              <option value="score">按得分排序</option>
+              <option value="estHid">按 est_hid</option>
+              <option value="visEff">按公开均分</option>
+              <option value="hiddenDelta">按暗测偏差</option>
+              <option value="time">按最新提交</option>
+              {visible.map((tc, idx) => (
+                <option key={tc.id} value={`case:${idx}`}>
+                  按 Case {tc.index} 最快
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
         <div className="num flex items-center gap-2 text-xs text-[var(--ink-3)]">
           {sortKey !== 'score' || sortAsc ? (
@@ -412,7 +436,7 @@ export function ProblemBoardView({
               恢复默认得分排序
             </button>
           ) : (
-            <span>
+            <span className="hidden sm:inline">
               est_hid = ({meta.totalTestcases}×得分 − {visible.length}×公开) / {Math.max(1, meta.totalTestcases - visible.length)} · 有效 Pass ≤1.05×{' '}
               <span className="text-[var(--pass)]">绿标</span>
             </span>
@@ -437,7 +461,144 @@ export function ProblemBoardView({
         {!shown.length ? (
           <EmptyState>没有找到匹配的记录</EmptyState>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+            {/* Mobile Zero-Horizontal-Scroll Cards */}
+            <div className="divide-y divide-[var(--rule)] md:hidden">
+              {shown.map((r) => {
+                const starred = starSet.has(r.teamKey);
+                const eff = effMap.get(r.teamKey) ?? visibleEfficiencyOf(r, meta.totalTestcases);
+                const failed = isRowFailed(r);
+                const opSuspect = opSandbagMap.get(r.teamKey);
+                const estGap =
+                  eff.estHid != null && eff.visibleEffPct != null
+                    ? Math.round((eff.estHid - eff.visibleEffPct) * 10) / 10
+                    : eff.hiddenDelta;
+                return (
+                  <div
+                    key={`${r.teamKey}-${r.rank}`}
+                    onClick={() => onOpenTeam(r.teamKey)}
+                    className={cx(
+                      'cv-row cursor-pointer px-3 py-2.5 transition-colors active:bg-[var(--surface-hover)]',
+                      starred && 'bg-[var(--signal-surface)]',
+                      failed && !starred && 'opacity-75',
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-start gap-1.5">
+                        <div className="pt-0.5">
+                          <StarButton on={starred} onClick={() => toggle(r.teamKey)} label={r.name} />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <RankMark rank={r.rank} />
+                            <span className="truncate text-[13.5px] font-semibold text-[var(--ink)]">{r.name}</span>
+                            {r.rank === 1 && r.score > 0 && <CrownPill bonus={meta.difficulty * 10} />}
+                            {r.status && r.status !== 'Pass' && (
+                              <span className="num rounded border border-[var(--rule-strong)] bg-[var(--surface-muted)] px-1 py-0.5 text-[10px] font-medium text-[var(--ink-2)]">
+                                {shortStatusLabel(r.status)}
+                              </span>
+                            )}
+                            {opSuspect && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  (onOpenTeamHistory ?? onOpenTeam)(r.teamKey);
+                                }}
+                                className="num cursor-pointer rounded border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--signal)]"
+                              >
+                                {opSuspect.item.peakScore != null
+                                  ? `藏分 峰${opSuspect.item.peakScore.toFixed(1)}`
+                                  : `藏分 估#${opSuspect.team.estimatedRank}`}
+                              </button>
+                            )}
+                          </div>
+                          <div className="num mt-0.5 flex flex-wrap items-center gap-x-2 text-[10.5px] text-[var(--ink-3)]">
+                            {r.submitter && <span>{r.submitter}</span>}
+                            <span>{fmtTime(r.submittedAt)}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="num shrink-0 text-right">
+                        <div className={cx('text-[15px] leading-tight font-semibold', failed ? 'text-[var(--ink-3)]' : 'text-[var(--ink)]')}>
+                          {fmtScore(r.score)}
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-[var(--ink-3)]">加权 {fmtScore(r.score * meta.difficulty)}</div>
+                      </div>
+                    </div>
+
+                    {/* Key derived metrics strip */}
+                    <div className="num mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-7 text-[11px] text-[var(--ink-2)]">
+                      <span>
+                        est_hid{' '}
+                        <strong className={eff.estHid != null ? 'text-[var(--ink)]' : 'text-[var(--ink-3)]'}>
+                          {fmtScore(eff.estHid)}
+                        </strong>
+                        {estGap != null && (
+                          <span
+                            className={cx(
+                              'ml-1 text-[10.5px]',
+                              estGap >= -8 ? 'text-[var(--pass)]' : estGap <= -18 ? 'text-[var(--signal)]' : 'text-[var(--ink-3)]',
+                            )}
+                          >
+                            ({estGap > 0 ? `+${estGap.toFixed(1)}` : estGap.toFixed(1)})
+                          </span>
+                        )}
+                      </span>
+                      <span>
+                        公开 <strong className="text-[var(--ink)]">{eff.visibleEffPct != null ? eff.visibleEffPct.toFixed(1) : '—'}</strong>
+                        {eff.avgRatio != null && <span className="ml-1 text-[var(--ink-3)]">{fmtRatio(eff.avgRatio)}</span>}
+                      </span>
+                    </div>
+
+                    {/* All 5 public testcases in one compact row */}
+                    {visible.length > 0 && (
+                      <div className="mt-2 grid grid-cols-5 gap-1">
+                        {visible.map((tc, idx) => {
+                          const m = r.testcases[idx];
+                          const pass = isPassTestcase(m);
+                          const nearBest = pass && m?.ratio != null && m.ratio > 0 && m.ratio <= 1.05;
+                          const slow = pass && m?.ratio != null && m.ratio >= 2.0;
+                          return (
+                            <div
+                              key={tc.id}
+                              className="num rounded border border-[var(--rule)] bg-[var(--paper)] px-1 py-1 text-center leading-tight"
+                            >
+                              <div className="text-[9px] text-[var(--ink-3)]">C{tc.index}</div>
+                              {pass ? (
+                                <>
+                                  <div className="mt-0.5 truncate text-[10.5px] font-medium text-[var(--ink)]">
+                                    {fmtUs(m?.time).replace(' μs', 'μs')}
+                                  </div>
+                                  <div
+                                    className={cx(
+                                      'text-[9.5px]',
+                                      nearBest
+                                        ? 'font-semibold text-[var(--pass)]'
+                                        : slow
+                                          ? 'text-[var(--signal)]'
+                                          : 'text-[var(--ink-3)]',
+                                    )}
+                                  >
+                                    {fmtRatio(m?.ratio)}
+                                  </div>
+                                </>
+                              ) : (
+                                <div className="mt-1 text-[10px] text-[var(--ink-3)]">
+                                  {m?.status ? shortStatusLabel(m.status) : '—'}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[980px] border-collapse text-left text-[12.5px]">
               <thead>
                 <tr className="border-b border-[var(--rule)] text-[11px] font-medium text-[var(--ink-3)]">
@@ -639,7 +800,8 @@ export function ProblemBoardView({
                 })}
               </tbody>
             </table>
-          </div>
+            </div>
+          </>
         )}
 
         {filtered.length > limit && (

@@ -129,26 +129,26 @@ export function ActivityPanel({
   return (
     <div className="space-y-4">
       {/* Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2.5">
+        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
           {WINDOWS.map((w) => (
             <button
               key={w.id}
               type="button"
               aria-pressed={win === w.id}
               onClick={() => onWin(w.id)}
-              className="editorial-btn px-2.5 py-1 text-xs"
+              className="editorial-btn shrink-0 px-2.5 py-1 text-xs whitespace-nowrap"
             >
               {w.label}
             </button>
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <select
             value={slug}
             onChange={(e) => onSlug(e.target.value)}
-            className="editorial-input py-1 text-xs"
+            className="editorial-input min-w-0 flex-1 py-1 text-xs sm:flex-none"
             aria-label="按算子筛选动态"
           >
             <option value="">全部 {probCount} 道算子</option>
@@ -254,14 +254,14 @@ export function ActivityPanel({
               {ledgerQuery.data?.totalRecorded ? ` · 累计 ${fmtInt(ledgerQuery.data.totalRecorded)} 条` : ''}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="no-scrollbar flex w-full items-center gap-1 overflow-x-auto pb-0.5 sm:w-auto sm:flex-wrap sm:overflow-visible sm:pb-0">
             {SIGNAL_FILTERS.map((sf) => (
               <button
                 key={sf.id || 'all'}
                 type="button"
                 aria-pressed={sigFilter === sf.id}
                 onClick={() => setSigFilter(sf.id)}
-                className="editorial-btn px-2 py-0.5 text-[11px]"
+                className="editorial-btn shrink-0 px-2 py-1 text-[11px] whitespace-nowrap sm:py-0.5"
               >
                 {sf.label}
               </button>

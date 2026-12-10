@@ -17,30 +17,36 @@ export function Header({ onOpenActivity }: { onOpenActivity?: () => void }) {
 
   let tone: 'live' | 'poll' | 'warn' | 'err' = 'poll';
   let label = '连接中';
+  let shortLabel = '连接';
   let hint = '正在拉取 CANNJudge 公开榜单…';
 
   if (data) {
     if (data.source === 'static') {
       tone = 'warn';
       label = '静态快照';
+      shortLabel = '静态';
       hint = '实时服务不可达，当前展示 GitHub Actions 定时抓取的静态快照';
     } else if (stream === 'open') {
       tone = 'live';
       label = '实时推送';
+      shortLabel = '实时';
       hint = `WebSocket 已连接，服务端每 ${(data.snap.push?.intervalMs ?? 30_000) / 1000} 秒检查推送`;
     } else {
       tone = 'poll';
       label = '自动刷新';
+      shortLabel = '轮询';
       hint = '每 30 秒自动轮询更新';
     }
     if (error) {
       tone = 'warn';
       label = '刷新受阻';
+      shortLabel = '受阻';
       hint = `最近一次刷新失败（${error.message}），暂保留上一份快照`;
     }
   } else if (error) {
     tone = 'err';
     label = '连接失败';
+    shortLabel = '离线';
     hint = error.message;
   }
 
@@ -64,9 +70,9 @@ export function Header({ onOpenActivity }: { onOpenActivity?: () => void }) {
 
   return (
     <header className="sticky top-0 z-30 border-b border-[var(--rule)] bg-[var(--surface)]/92 backdrop-blur-md">
-      <div className="mx-auto flex h-13 max-w-[1360px] items-center justify-between gap-3 px-4 sm:px-6">
-        <Link to="/" search={{}} className="flex min-w-0 items-center gap-2.5">
-          <svg viewBox="0 0 28 28" className="size-7 shrink-0" fill="none" aria-hidden>
+      <div className="mx-auto flex h-13 max-w-[1360px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
+        <Link to="/" search={{}} className="flex min-w-0 items-center gap-2 sm:gap-2.5">
+          <svg viewBox="0 0 28 28" className="size-6.5 shrink-0 sm:size-7" fill="none" aria-hidden>
             <rect width="28" height="28" rx="6" className="fill-[var(--ink)]" />
             <rect x="6" y="15" width="3" height="7" rx="0.6" className="fill-[var(--ink-3)]" />
             <rect x="11" y="10" width="3" height="12" rx="0.6" className="fill-[var(--paper)]" />
@@ -74,16 +80,17 @@ export function Header({ onOpenActivity }: { onOpenActivity?: () => void }) {
             <rect x="21" y="12" width="3" height="10" rx="0.6" className="fill-[var(--paper)]" />
           </svg>
           <span className="min-w-0">
-            <span className="block truncate text-[14.5px] font-semibold tracking-tight text-[var(--ink)]">
-              ICT 算子赛实时看板
+            <span className="block truncate text-[13.5px] font-semibold tracking-tight text-[var(--ink)] sm:text-[14.5px]">
+              <span className="sm:hidden">ICT 算子看板</span>
+              <span className="hidden sm:inline">ICT 算子赛实时看板</span>
             </span>
           </span>
         </Link>
 
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           <button
             type="button"
-            className="editorial-btn relative px-2.5 py-1 text-xs"
+            className="editorial-btn relative px-2 py-1 text-xs sm:px-2.5"
             aria-pressed={alertCfg.enabled}
             onClick={onAlertClick}
             title={
@@ -109,13 +116,13 @@ export function Header({ onOpenActivity }: { onOpenActivity?: () => void }) {
             )}
           </button>
 
-          <Link to="/mcp" className="editorial-btn px-2.5 py-1 text-xs" activeProps={{ 'aria-current': 'page' }}>
+          <Link to="/mcp" className="editorial-btn px-2 py-1 text-xs sm:px-2.5" activeProps={{ 'aria-current': 'page' }}>
             <span className="num">MCP</span>
           </Link>
 
           <button
             type="button"
-            className="editorial-btn px-2.5 py-1 text-xs"
+            className="editorial-btn px-2 py-1 text-xs sm:px-2.5"
             onClick={cycleThemeMode}
             title={`当前外观：${themeLabel}（点击切换 自动 / 浅色 / 暗色）`}
           >
@@ -124,11 +131,12 @@ export function Header({ onOpenActivity }: { onOpenActivity?: () => void }) {
           </button>
 
           <div
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--rule)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs text-[var(--ink-2)]"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--rule)] bg-[var(--surface-muted)] px-2 py-1 text-xs text-[var(--ink-2)] sm:px-2.5"
             title={hint}
           >
             <span className={cx('size-1.5 rounded-full', dotClass)} />
-            <span className="font-medium text-[var(--ink)]">{label}</span>
+            <span className="font-medium text-[var(--ink)] sm:hidden">{shortLabel}</span>
+            <span className="hidden font-medium text-[var(--ink)] sm:inline">{label}</span>
             {freshAt != null && (
               <span
                 className="num hidden text-[11px] text-[var(--ink-3)] md:inline"
@@ -141,7 +149,7 @@ export function Header({ onOpenActivity }: { onOpenActivity?: () => void }) {
 
           <button
             type="button"
-            className="editorial-btn px-2.5 py-1 text-xs"
+            className="editorial-btn px-2 py-1 text-xs sm:px-2.5"
             onClick={refresh}
             disabled={isFetching}
             title="立即刷新（跳过缓存）"

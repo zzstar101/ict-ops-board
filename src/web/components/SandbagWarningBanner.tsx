@@ -43,7 +43,7 @@ export function SandbagWarningBanner({
   const shown = showAll ? suspects : suspects.slice(0, 6);
 
   return (
-    <section className="rounded-[10px] border border-[var(--signal-border)] bg-[var(--signal-surface)] px-4 py-3">
+    <section className="rounded-[10px] border border-[var(--signal-border)] bg-[var(--signal-surface)] px-3 py-2.5 sm:px-4 sm:py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--signal)]">
@@ -61,11 +61,14 @@ export function SandbagWarningBanner({
         </div>
 
         <div className="flex items-center gap-2.5 text-[11px]">
-          {!collapsed && suspects.length > 6 && (
+          {!collapsed && suspects.length > 3 && (
             <button
               type="button"
               onClick={() => setShowAll((v) => !v)}
-              className="cursor-pointer text-[var(--ink-2)] hover:text-[var(--ink)] hover:underline"
+              className={cx(
+                'cursor-pointer text-[var(--ink-2)] hover:text-[var(--ink)] hover:underline',
+                suspects.length <= 6 && 'sm:hidden',
+              )}
             >
               {showAll ? '收起部分' : `展开全部 ${suspects.length} 队`}
             </button>
@@ -89,14 +92,17 @@ export function SandbagWarningBanner({
 
       {!collapsed && (
         <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {shown.map((s) => {
+          {shown.map((s, idx) => {
             const hasPeak = s.items.some((i) => i.reason === 'peak_drop');
             const badgeText = hasPeak ? '实锤降分' : '异常低分';
             return (
               <div
                 key={s.team.teamKey}
                 onClick={() => onOpenTeamHistory(s.team.teamKey)}
-                className="group flex cursor-pointer flex-col justify-between gap-1.5 rounded-lg border border-[var(--rule)] bg-[var(--surface)] px-3 py-2 transition-colors hover:border-[var(--signal)]"
+                className={cx(
+                  'group flex cursor-pointer flex-col justify-between gap-1.5 rounded-lg border border-[var(--rule)] bg-[var(--surface)] px-3 py-2 transition-colors hover:border-[var(--signal)]',
+                  !showAll && idx >= 3 && 'hidden sm:flex',
+                )}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">

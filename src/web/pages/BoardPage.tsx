@@ -180,10 +180,10 @@ export function BoardPage() {
         <>
           <HeroStrip snap={snap} onOpenTeam={openTeam} onOpenCadence={openCadence} />
 
-          {/* Swiss Underline Navigation Bar */}
-          <div className="border-b border-[var(--rule)] bg-[var(--surface)]">
+          {/* Swiss Underline Navigation Bar (sticky below header on mobile/desktop) */}
+          <div className="sticky top-13 z-20 border-b border-[var(--rule)] bg-[var(--surface)]/95 backdrop-blur-md">
             <nav
-              className="mx-auto flex max-w-[1360px] gap-6 overflow-x-auto px-4 sm:px-6"
+              className="no-scrollbar mx-auto flex max-w-[1360px] gap-4 overflow-x-auto px-3 sm:gap-6 sm:px-6"
               role="tablist"
               aria-label="看板视图"
             >
@@ -202,7 +202,7 @@ export function BoardPage() {
             </nav>
           </div>
 
-          <main className="mx-auto w-full max-w-[1360px] flex-1 space-y-5 px-4 py-5 sm:px-6">
+          <main className="mx-auto w-full max-w-[1360px] flex-1 space-y-4 px-3 py-3.5 sm:space-y-5 sm:px-6 sm:py-5">
             {snap.total.error && (
               <div className="rounded-lg border border-[var(--gold-border)] bg-[var(--gold-soft)] px-4 py-2.5 text-xs text-[var(--gold)]">
                 {snap.total.stale ? '上游刷新波动，当前展示上一份缓存：' : '总榜抓取失败：'}

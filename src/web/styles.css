@@ -58,6 +58,7 @@
     scrollbar-gutter: stable;
     background-color: var(--paper);
     color: var(--ink);
+    overflow-x: clip;
   }
   body {
     background-color: var(--paper);
@@ -65,6 +66,13 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     font-feature-settings: 'cv11', 'ss01';
+    overflow-x: clip;
+  }
+  button,
+  a,
+  select,
+  input {
+    touch-action: manipulation;
   }
   :focus-visible {
     outline: 2px solid var(--signal);
@@ -136,15 +144,36 @@
     outline: none;
     border-color: var(--signal);
   }
+  @media (max-width: 639px) {
+    .editorial-input {
+      font-size: 16px;
+    }
+  }
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .safe-pb {
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
   .editorial-tab {
     position: relative;
-    padding: 12px 2px;
-    font-size: 13.5px;
+    padding: 10px 2px;
+    font-size: 13px;
     font-weight: 500;
     color: var(--ink-2);
     transition: color 140ms ease;
     cursor: pointer;
     white-space: nowrap;
+  }
+  @media (min-width: 640px) {
+    .editorial-tab {
+      padding: 12px 2px;
+      font-size: 13.5px;
+    }
   }
   .editorial-tab:hover {
     color: var(--ink);

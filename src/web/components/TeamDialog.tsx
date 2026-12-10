@@ -202,7 +202,7 @@ export function TeamDialog({
       closedby="any"
       onClose={onClose}
       onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}
-      className="m-auto max-h-[min(92dvh,900px)] w-[min(960px,calc(100vw-1.5rem))] rounded-xl border border-[var(--rule-strong)] bg-[var(--surface)] p-0 text-[var(--ink)] shadow-2xl"
+      className="m-auto max-h-[min(92dvh,900px)] w-[min(960px,calc(100vw-1.5rem))] rounded-xl border border-[var(--rule-strong)] bg-[var(--surface)] p-0 text-[var(--ink)] shadow-2xl max-sm:mb-0 max-sm:mt-auto max-sm:h-[92dvh] max-sm:max-h-[92dvh] max-sm:w-full max-sm:max-w-none max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:border-x-0 max-sm:border-b-0"
       aria-label={total ? `${total.name} 全题诊断` : '队伍详情'}
     >
       {!total ? (
@@ -215,10 +215,11 @@ export function TeamDialog({
           </div>
         </div>
       ) : (
-        <div className="flex max-h-[inherit] flex-col">
+        <div className="flex h-full max-h-[inherit] flex-col">
           {/* Header */}
-          <header className="border-b border-[var(--rule)] px-5 pt-4 pb-3">
-            <div className="flex items-start justify-between gap-3">
+          <header className="shrink-0 border-b border-[var(--rule)] px-3.5 pt-2.5 pb-2.5 sm:px-5 sm:pt-4 sm:pb-3">
+            <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-[var(--rule-strong)] sm:hidden" aria-hidden="true" />
+            <div className="flex items-start justify-between gap-2.5 sm:gap-3">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <RankMark rank={total.rank} />
@@ -266,13 +267,13 @@ export function TeamDialog({
             </div>
 
             {/* Sub-tabs */}
-            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            <div className="no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:mt-3 sm:flex-wrap sm:overflow-visible sm:pb-0">
               {(
                 [
-                  ['diag', `${probCount} 题提分诊断`],
-                  ['hist', `历史轨迹 & 意图${historyQuery.data?.problemChanges.length ? ` (${historyQuery.data.problemChanges.length})` : ''}`],
-                  ['sim', '提分沙盘 (What-if)'],
-                  ['pk', '队伍横向 PK'],
+                  ['diag', `${probCount} 题诊断`],
+                  ['hist', `历史轨迹${historyQuery.data?.problemChanges.length ? ` (${historyQuery.data.problemChanges.length})` : ''}`],
+                  ['sim', '提分沙盘'],
+                  ['pk', '队伍 PK'],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -280,7 +281,7 @@ export function TeamDialog({
                   type="button"
                   aria-pressed={panel === id}
                   onClick={() => onPanelChange(id)}
-                  className="editorial-btn px-3 py-1 text-xs"
+                  className="editorial-btn shrink-0 px-2.5 py-1 text-xs whitespace-nowrap sm:px-3"
                 >
                   {label}
                   {id === 'sim' && hasSimChanges && (
@@ -294,7 +295,7 @@ export function TeamDialog({
           </header>
 
           {/* Body */}
-          <div className="overflow-y-auto px-5 py-4">
+          <div className="safe-pb flex-1 overflow-y-auto px-3.5 py-3.5 sm:px-5 sm:py-4">
             {/* ==================== TAB 1: DIAGNOSIS ==================== */}
             {panel === 'diag' && (
               <>
@@ -366,7 +367,134 @@ export function TeamDialog({
                   </div>
                 </div>
 
-                <div className="overflow-x-auto">
+                {/* Mobile expandable diagnosis cards */}
+                <div className="divide-y divide-[var(--rule)] rounded-lg border border-[var(--rule)] md:hidden">
+                  {rows.map((item) => {
+                    const expanded = expandedSlug === item.slug;
+                    const canExpand = item.visibleTestcases.length > 0 && item.testcases.length > 0;
+                    const estGap =
+                      item.estHid != null && item.visibleEffPct != null ? item.estHid - item.visibleEffPct : null;
+                    return (
+                      <div key={item.slug} className={cx(expanded && 'bg-[var(--surface-hover)]/60')}>
+                        <div
+                          onClick={() => canExpand && setExpandedSlug((cur) => (cur === item.slug ? null : item.slug))}
+                          className={cx('px-3 py-2.5', canExpand && 'cursor-pointer')}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {canExpand && (
+                                  <span className="num text-[10px] text-[var(--ink-3)]">{expanded ? '▾' : '▸'}</span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onClose();
+                                    onPickProblem(item.slug);
+                                  }}
+                                  className="cursor-pointer truncate text-[13px] font-semibold text-[var(--ink)] hover:text-[var(--signal)]"
+                                >
+                                  {item.title}
+                                </button>
+                                <DifficultyBadge difficulty={item.difficulty} compact />
+                                {item.teamRank != null ? (
+                                  <span
+                                    className={cx(
+                                      'num text-[11px]',
+                                      item.isLeader ? 'font-bold text-[var(--signal)]' : 'text-[var(--ink-2)]',
+                                    )}
+                                  >
+                                    #{item.teamRank}
+                                    {item.isLeader ? '👑' : ''}
+                                  </span>
+                                ) : (
+                                  <span className="text-[11px] text-[var(--ink-3)]">未上榜</span>
+                                )}
+                                {item.status && (
+                                  <span className="num rounded border border-[var(--rule-strong)] bg-[var(--surface-muted)] px-1 text-[10px] text-[var(--ink-2)]">
+                                    {shortStatusLabel(item.status)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="num mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[var(--ink-3)]">
+                                <span>
+                                  分 <strong className="text-[var(--ink)]">{fmtScore(item.teamScore)}</strong> / #1 {fmtScore(item.leaderScore)}
+                                </span>
+                                {item.estHid != null && (
+                                  <span>
+                                    估隐 <strong className="text-[var(--ink)]">{fmtScore(item.estHid)}</strong>
+                                    {estGap != null && (
+                                      <span
+                                        className={cx(
+                                          'ml-0.5',
+                                          estGap >= -8 ? 'text-[var(--pass)]' : estGap <= -18 ? 'text-[var(--signal)]' : '',
+                                        )}
+                                      >
+                                        ({estGap > 0 ? `+${estGap.toFixed(1)}` : estGap.toFixed(1)})
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="num shrink-0 text-right">
+                              {item.isLeader ? (
+                                <span className="text-[11px] font-semibold text-[var(--pass)]">已是榜首</span>
+                              ) : (
+                                <div className="text-xs font-semibold text-[var(--signal)]">+{fmtScore(item.maxTotalGain)}</div>
+                              )}
+                              <div className="mt-0.5 text-[10px] text-[var(--ink-3)]">
+                                加权 {fmtScore(item.weightedScore)}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {expanded && canExpand && (
+                          <div className="border-t border-[var(--rule)] bg-[var(--paper)] px-3 py-2">
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {item.visibleTestcases.map((tc, i) => {
+                                const m = item.testcases[i];
+                                const pass = isPassTestcase(m);
+                                const nearBest = pass && m?.ratio != null && m.ratio <= 1.05;
+                                return (
+                                  <div
+                                    key={tc.id}
+                                    className="num rounded border border-[var(--rule)] bg-[var(--surface)] px-2 py-1 text-[10.5px]"
+                                  >
+                                    <div className="flex items-center justify-between text-[var(--ink-3)]">
+                                      <span>C{tc.index}</span>
+                                      <span>best {fmtUs(tc.tbest)}</span>
+                                    </div>
+                                    <div className="mt-0.5 flex items-baseline justify-between">
+                                      <span className="font-semibold text-[var(--ink)]">
+                                        {pass ? fmtUs(m?.time) : shortStatusLabel(m?.status)}
+                                      </span>
+                                      <span
+                                        className={
+                                          nearBest
+                                            ? 'font-semibold text-[var(--pass)]'
+                                            : pass && m?.ratio != null && m.ratio >= 2
+                                              ? 'text-[var(--signal)]'
+                                              : 'text-[var(--ink-3)]'
+                                        }
+                                      >
+                                        {pass ? fmtRatio(m?.ratio) : '—'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden overflow-x-auto md:block">
                   <table className="w-full min-w-[740px] border-collapse text-left text-[12.5px]">
                     <thead>
                       <tr className="border-b border-[var(--rule)] text-[11px] font-medium text-[var(--ink-3)]">
@@ -882,7 +1010,121 @@ export function TeamDialog({
                       </div>
                     </div>
 
-                    <div className="overflow-x-auto">
+                    {/* Mobile expandable PK cards */}
+                    <div className="divide-y divide-[var(--rule)] rounded-lg border border-[var(--rule)] md:hidden">
+                      {pkItems.map((it) => {
+                        const expanded = pkExpanded === it.slug;
+                        return (
+                          <div key={it.slug} className={cx(expanded && 'bg-[var(--surface-hover)]/60')}>
+                            <div
+                              onClick={() => setPkExpanded((cur) => (cur === it.slug ? null : it.slug))}
+                              className="cursor-pointer px-3 py-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <span className="num text-[10px] text-[var(--ink-3)]">{expanded ? '▾' : '▸'}</span>
+                                  <span className="truncate text-[13px] font-semibold text-[var(--ink)]">{it.title}</span>
+                                  <DifficultyBadge difficulty={it.difficulty} compact />
+                                </div>
+                                <div className="num shrink-0 text-right">
+                                  <span
+                                    className={cx(
+                                      'text-xs font-semibold',
+                                      it.netDiff > 0.005
+                                        ? 'text-[var(--pass)]'
+                                        : it.netDiff < -0.005
+                                          ? 'text-[var(--signal)]'
+                                          : 'text-[var(--ink-3)]',
+                                    )}
+                                  >
+                                    {it.netDiff > 0.005
+                                      ? `+${fmtScore(it.netDiff)}`
+                                      : it.netDiff < -0.005
+                                        ? fmtScore(it.netDiff)
+                                        : '0.00'}
+                                  </span>
+                                  {it.bonusDiff !== 0 && (
+                                    <span className="ml-1 text-[10px] text-[var(--gold)]">
+                                      (榜{it.bonusDiff > 0 ? `+${it.bonusDiff}` : it.bonusDiff})
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="num mt-1.5 grid grid-cols-2 gap-2 text-[11px]">
+                                <div className="rounded bg-[var(--paper)] px-2 py-1">
+                                  <div className="truncate text-[10px] text-[var(--ink-3)]">{comparison.teamA.name}</div>
+                                  <div className="mt-0.5 flex items-baseline justify-between">
+                                    <strong className={it.scoreDiff > 0 ? 'text-[var(--ink)]' : 'text-[var(--ink-2)]'}>
+                                      {fmtScore(it.scoreA)}
+                                    </strong>
+                                    <span className="text-[10px] text-[var(--ink-3)]">
+                                      {it.rankA != null ? `#${it.rankA}${it.isLeaderA ? '👑' : ''}` : '未过'}
+                                    </span>
+                                  </div>
+                                  {it.estHidA != null && (
+                                    <div className="text-[10px] text-[var(--ink-3)]">估隐 {fmtScore(it.estHidA)}</div>
+                                  )}
+                                </div>
+                                <div className="rounded bg-[var(--paper)] px-2 py-1">
+                                  <div className="truncate text-[10px] text-[var(--ink-3)]">{comparison.teamB.name}</div>
+                                  <div className="mt-0.5 flex items-baseline justify-between">
+                                    <strong className={it.scoreDiff < 0 ? 'text-[var(--ink)]' : 'text-[var(--ink-2)]'}>
+                                      {fmtScore(it.scoreB)}
+                                    </strong>
+                                    <span className="text-[10px] text-[var(--ink-3)]">
+                                      {it.rankB != null ? `#${it.rankB}${it.isLeaderB ? '👑' : ''}` : '未过'}
+                                    </span>
+                                  </div>
+                                  {it.estHidB != null && (
+                                    <div className="text-[10px] text-[var(--ink-3)]">估隐 {fmtScore(it.estHidB)}</div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {expanded && it.visibleTestcases.length > 0 && (
+                              <div className="border-t border-[var(--rule)] bg-[var(--paper)] px-3 py-2">
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  {it.visibleTestcases.map((tc, i) => {
+                                    const ma = it.testcasesA[i];
+                                    const mb = it.testcasesB[i];
+                                    const passA = isPassTestcase(ma);
+                                    const passB = isPassTestcase(mb);
+                                    const aFaster = passA && passB && ma!.time! < mb!.time! - 0.005;
+                                    const bFaster = passA && passB && mb!.time! < ma!.time! - 0.005;
+                                    return (
+                                      <div
+                                        key={tc.id}
+                                        className="num rounded border border-[var(--rule)] bg-[var(--surface)] px-2 py-1 text-[10.5px]"
+                                      >
+                                        <div className="flex justify-between text-[var(--ink-3)]">
+                                          <span>C{tc.index}</span>
+                                          <span>best {fmtUs(tc.tbest)}</span>
+                                        </div>
+                                        <div className="mt-0.5 flex justify-between">
+                                          <span className="text-[var(--ink-3)]">左</span>
+                                          <span className={aFaster ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink)]'}>
+                                            {passA ? fmtUs(ma?.time) : shortStatusLabel(ma?.status)}
+                                          </span>
+                                        </div>
+                                        <div className="flex justify-between">
+                                          <span className="text-[var(--ink-3)]">右</span>
+                                          <span className={bFaster ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink)]'}>
+                                            {passB ? fmtUs(mb?.time) : shortStatusLabel(mb?.status)}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="hidden overflow-x-auto md:block">
                       <table className="w-full min-w-[680px] border-collapse text-left text-[12.5px]">
                         <thead>
                           <tr className="border-b border-[var(--rule)] text-[11px] font-medium text-[var(--ink-3)]">
@@ -1220,8 +1462,8 @@ function TeamHistoryTab({
       {totalChanges.length >= 2 && <TeamTotalSparkline changes={totalChanges} />}
 
       {/* Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1">
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
           {(
             [
               ['', '全部'],
@@ -1238,7 +1480,7 @@ function TeamHistoryTab({
               type="button"
               aria-pressed={histSig === id}
               onClick={() => onHistSig(id)}
-              className="editorial-btn px-2 py-0.5 text-[11px]"
+              className="editorial-btn shrink-0 px-2 py-1 text-[11px] whitespace-nowrap sm:py-0.5"
             >
               {lbl}
             </button>
@@ -1247,7 +1489,7 @@ function TeamHistoryTab({
         <select
           value={histSlug}
           onChange={(e) => onHistSlug(e.target.value)}
-          className="editorial-input py-1 text-xs"
+          className="editorial-input w-full py-1 text-xs sm:w-auto"
           aria-label="按算子筛选队伍历史"
         >
           <option value="">全部算子</option>

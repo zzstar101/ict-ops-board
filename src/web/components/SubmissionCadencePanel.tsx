@@ -141,7 +141,7 @@ export function SubmissionCadencePanel({
   const isWarmingBaseline = cadence.spanHours < 120;
 
   return (
-    <section id="cadence" className="editorial-panel scroll-mt-20 p-4">
+    <section id="cadence" className="editorial-panel scroll-mt-26 p-3 sm:p-4">
       {/* Header */}
       <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -317,7 +317,8 @@ export function SubmissionCadencePanel({
                 高峰 ≥{cadence.busyThreshold.toFixed(1)}/分
               </span>
             </div>
-            <span>细竖线 = 15m 桶极值区间</span>
+            <span className="sm:hidden">点柱看详情 · 竖线=15m极值</span>
+            <span className="hidden sm:inline">细竖线 = 15m 桶极值区间</span>
           </div>
         </div>
 
@@ -469,7 +470,9 @@ function HourlyProfileChart({
       <div className="num mt-1 grid grid-cols-24 text-center text-[9.5px] text-[var(--ink-3)]">
         {hourly.map((h) => {
           const isCur = h.hour === currentHour;
-          const showTick = h.hour % 3 === 0 || h.hour === 23 || isCur;
+          const regularTick = h.hour % 3 === 0 || h.hour === 23;
+          const adjacentToCur = Math.abs(h.hour - currentHour) === 1;
+          const showTick = isCur || (regularTick && !adjacentToCur);
           return (
             <span
               key={h.hour}

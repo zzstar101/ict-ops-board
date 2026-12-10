@@ -136,8 +136,8 @@ export function TotalBoardTable({
   return (
     <div className="space-y-3">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2.5">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <SearchBox
             value={query}
             onValue={(q) => {
@@ -145,10 +145,10 @@ export function TotalBoardTable({
               setLimit(120);
             }}
             placeholder="搜索队名 / 队伍 ID（空格多词）"
-            className="w-56 sm:w-64"
+            className="w-full sm:w-64"
             ariaLabel="搜索队伍"
           />
-          <div className="inline-flex flex-wrap items-center gap-1">
+          <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
             {(
               [
                 ['all', '全部'],
@@ -166,7 +166,7 @@ export function TotalBoardTable({
                   onFilter(k);
                   setLimit(120);
                 }}
-                className="editorial-btn px-2.5 py-1 text-xs"
+                className="editorial-btn shrink-0 px-2.5 py-1 text-xs whitespace-nowrap"
               >
                 {lbl}
               </button>
@@ -174,7 +174,7 @@ export function TotalBoardTable({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
           <div className="inline-flex rounded-lg border border-[var(--rule)] bg-[var(--surface-muted)] p-0.5 text-xs">
             <button
               type="button"
@@ -197,29 +197,52 @@ export function TotalBoardTable({
               {probCount}题矩阵
             </button>
           </div>
-          <button
-            type="button"
-            onClick={exportCsv}
-            className="editorial-btn px-2.5 py-1 text-xs"
-            title={
-              isFiltered
-                ? `导出当前筛选出的 ${filtered.length} 支队伍（UTF-8 CSV，支持离线降级）`
-                : `导出完整总榜与全部 ${probCount} 道算子得分（UTF-8 CSV）`
-            }
-          >
-            CSV{isFiltered ? ` (${filtered.length})` : ''}
-          </button>
+          <div className="flex items-center gap-1.5">
+            {mode === 'spark' && (
+              <select
+                value={sortKey.startsWith('op:') ? 'score' : sortKey}
+                onChange={(e) => {
+                  const next = e.target.value as TotalSortKey;
+                  setSortKey(next);
+                  setSortAsc(false);
+                  setLimit(120);
+                }}
+                aria-label="总榜排序方式"
+                className="editorial-input py-1 text-xs md:hidden"
+              >
+                <option value="score">按加权总分</option>
+                <option value="weighted">按基础加权</option>
+                <option value="pass">按通过题数</option>
+                <option value="subs">按提交次数</option>
+                <option value="recent">按最近活跃</option>
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={exportCsv}
+              className="editorial-btn px-2.5 py-1 text-xs"
+              title={
+                isFiltered
+                  ? `导出当前筛选出的 ${filtered.length} 支队伍（UTF-8 CSV，支持离线降级）`
+                  : `导出完整总榜与全部 ${probCount} 道算子得分（UTF-8 CSV）`
+              }
+            >
+              CSV{isFiltered ? ` (${filtered.length})` : ''}
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Table */}
       <div className="editorial-panel overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] px-4 py-2 text-xs text-[var(--ink-2)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] px-3 py-2 text-xs text-[var(--ink-2)] sm:px-4">
           <span>
             共 <strong className="num text-[var(--ink)]">{fmtInt(filtered.length)}</strong> 支队伍
-            {mode === 'spark'
-              ? ` · 柱条为 ${probCount} 题得分轮廓（红=单题第 1）`
-              : ' · 点击算子名可按该题排序，点 ↗ 进单题耗时榜'}
+            <span className="hidden sm:inline">
+              {mode === 'spark'
+                ? ` · 柱条为 ${probCount} 题得分轮廓（红=单题第 1）`
+                : ' · 点击算子名可按该题排序，点 ↗ 进单题耗时榜'}
+            </span>
           </span>
           <div className="flex items-center gap-2 text-[11px] text-[var(--ink-3)]">
             {sortKey !== 'score' || sortAsc ? (
@@ -231,10 +254,13 @@ export function TotalBoardTable({
                 }}
                 className="cursor-pointer text-[var(--signal)] hover:underline"
               >
-                恢复默认排名排序
+                恢复默认排序
               </button>
             ) : (
-              <span className="hidden sm:inline">点击表头可排序 · 点击队伍开诊断 / 沙盘 / PK</span>
+              <>
+                <span className="sm:hidden">点队伍看诊断 · PK · 轨迹</span>
+                <span className="hidden sm:inline">点击表头可排序 · 点击队伍开诊断 / 沙盘 / PK</span>
+              </>
             )}
           </div>
         </div>
@@ -242,7 +268,95 @@ export function TotalBoardTable({
         {!shown.length ? (
           <EmptyState>没有符合条件的队伍</EmptyState>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+            {/* Mobile Card List (spark mode, zero horizontal scroll) */}
+            {mode === 'spark' && (
+              <div className="divide-y divide-[var(--rule)] md:hidden">
+                {shown.map((r, i) => {
+                  const prev = i > 0 ? shown[i - 1] : null;
+                  const diff = recentDiffs.get(r.teamKey);
+                  const starred = starSet.has(r.teamKey);
+                  const suspect = suspectMap.get(r.teamKey);
+                  const gapLabel =
+                    r.rank === 1
+                      ? snap.total.rows[1]
+                        ? `领先 +${fmtScore(r.score - snap.total.rows[1].score)}`
+                        : '领跑'
+                      : prev && isDefaultOrder
+                        ? `-${fmtScore(Math.max(0, prev.score - r.score))}`
+                        : `-${fmtScore(Math.max(0, topScore - r.score))}`;
+
+                  return (
+                    <div
+                      key={r.teamKey}
+                      onClick={() => onOpenTeam(r.teamKey)}
+                      className={cx(
+                        'cv-row cursor-pointer px-3 py-2.5 transition-colors active:bg-[var(--surface-hover)]',
+                        starred && 'bg-[var(--signal-surface)]',
+                        diff && 'flash-row',
+                      )}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-start gap-1.5">
+                          <div className="pt-0.5">
+                            <StarButton on={starred} onClick={() => toggle(r.teamKey)} label={r.name} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <RankMark rank={r.rank} />
+                              <span className="truncate text-[13.5px] font-semibold text-[var(--ink)]">{r.name}</span>
+                              <CrownPill bonus={r.leaderBonus} count={r.leaderCount} />
+                              {suspect && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    (onOpenTeamHistory ?? onOpenTeam)(r.teamKey);
+                                  }}
+                                  className="num cursor-pointer rounded border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--signal)]"
+                                >
+                                  藏分 估#{suspect.estimatedRank}
+                                </button>
+                              )}
+                              {diff && diff.scoreDelta > 0 && (
+                                <span className="num rounded bg-[var(--pass-soft)] px-1 py-0.5 text-[10px] font-semibold text-[var(--pass)]">
+                                  +{fmtScore(diff.scoreDelta)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="num shrink-0 text-right">
+                          <div className="text-[15px] leading-tight font-semibold text-[var(--ink)]">{fmtScore(r.score)}</div>
+                          <div
+                            className={cx(
+                              'mt-0.5 text-[10.5px]',
+                              r.rank === 1 ? 'font-medium text-[var(--signal)]' : 'text-[var(--ink-3)]',
+                            )}
+                          >
+                            {r.leaderBonus > 0 ? `基础 ${fmtScore(r.weightedScore)}` : gapLabel}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="mt-1.5 flex items-center justify-between gap-2 pl-7">
+                        <Sparkbar row={r} problems={snap.problems} />
+                        <div className="num flex shrink-0 items-center gap-2 text-[11px] text-[var(--ink-3)]">
+                          <span className={probCount > 0 && r.passCount >= probCount ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink-2)]'}>
+                            {r.passCount}/{probCount}
+                          </span>
+                          <span>{fmtInt(r.submissionCount)}提</span>
+                          {r.latestSubmitAt && <span>{timeAgo(r.latestSubmitAt)}</span>}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className={cx('overflow-x-auto', mode === 'spark' && 'hidden md:block')}>
             {mode === 'spark' ? (
               <table className="w-full min-w-[700px] border-collapse text-left text-[13px]">
                 <thead>
@@ -512,7 +626,8 @@ export function TotalBoardTable({
                 </tbody>
               </table>
             )}
-          </div>
+            </div>
+          </>
         )}
 
         {filtered.length > limit && (

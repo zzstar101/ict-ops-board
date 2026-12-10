@@ -95,7 +95,7 @@ export function SearchBox({
         <button
           type="button"
           aria-label="清除搜索"
-          className="absolute inset-y-0 right-0 flex w-7 cursor-pointer items-center justify-center text-[var(--ink-3)] hover:text-[var(--ink)]"
+          className="absolute inset-y-0 right-0 flex w-8 cursor-pointer items-center justify-center text-[var(--ink-3)] hover:text-[var(--ink)] sm:w-7"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => publish('')}
         >

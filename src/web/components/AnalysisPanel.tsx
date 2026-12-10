@@ -39,7 +39,80 @@ export function AnalysisPanel({
           </div>
           <span className="num text-xs text-[var(--ink-3)]">点击算子名看用例耗时</span>
         </div>
-        <div className="overflow-x-auto">
+        {/* Mobile Crown Battle Cards (zero horizontal scroll) */}
+        <div className="divide-y divide-[var(--rule)] md:hidden">
+          {battles.map((b) => (
+            <div key={b.slug} className="space-y-1.5 px-3 py-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onPickProblem(b.slug)}
+                    className="cursor-pointer truncate text-[13.5px] font-semibold text-[var(--ink)] hover:text-[var(--signal)]"
+                  >
+                    {b.title}
+                  </button>
+                  <DifficultyBadge difficulty={b.difficulty} compact />
+                </div>
+                <span className="num shrink-0 text-[11px] text-[var(--ink-3)]">
+                  T10 <strong className="text-[var(--ink-2)]">{fmtScore(b.top10Cutoff)}</strong> · 过 {fmtPct(b.passCount, b.attemptCount)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded bg-[var(--paper)] px-2 py-1">
+                  <div className="text-[10px] text-[var(--ink-3)]">当前榜首 #1</div>
+                  {b.leader ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenTeam(b.leader!.teamKey)}
+                      className="mt-0.5 flex w-full cursor-pointer items-baseline justify-between gap-1 text-left"
+                    >
+                      <span className="truncate font-medium text-[var(--ink)]">{b.leader.name}</span>
+                      <span className="num shrink-0 font-semibold text-[var(--signal)]">{fmtScore(b.leader.score)}</span>
+                    </button>
+                  ) : (
+                    <div className="mt-0.5 text-[var(--ink-3)]">—</div>
+                  )}
+                </div>
+                <div className="rounded bg-[var(--paper)] px-2 py-1">
+                  <div className="flex items-center justify-between text-[10px] text-[var(--ink-3)]">
+                    <span>紧随 #2</span>
+                    {b.leadMargin != null && (
+                      <span className={b.leadMargin <= 1.5 ? 'num font-semibold text-[var(--signal)]' : 'num'}>
+                        差 +{fmtScore(b.leadMargin)}
+                      </span>
+                    )}
+                  </div>
+                  {b.runnerUp ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenTeam(b.runnerUp!.teamKey)}
+                      className="mt-0.5 flex w-full cursor-pointer items-baseline justify-between gap-1 text-left text-[var(--ink-2)]"
+                    >
+                      <span className="truncate">{b.runnerUp.name}</span>
+                      <span className="num shrink-0 text-[var(--ink-3)]">{fmtScore(b.runnerUp.score)}</span>
+                    </button>
+                  ) : (
+                    <div className="mt-0.5 text-[var(--ink-3)]">—</div>
+                  )}
+                </div>
+              </div>
+
+              <div className="num flex items-center justify-between text-[10.5px] text-[var(--ink-3)]">
+                <span>
+                  距满分余量{' '}
+                  <strong className={b.headroomTo100 != null && b.headroomTo100 >= 20 ? 'text-[var(--gold)]' : 'text-[var(--ink-2)]'}>
+                    {fmtScore(b.headroomTo100)}
+                  </strong>
+                </span>
+                <span>提交 {fmtInt(b.submissionCount)} 次</span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full min-w-[860px] border-collapse text-left text-[12.5px]">
             <thead>
               <tr className="border-b border-[var(--rule)] text-[11px] font-medium text-[var(--ink-3)]">
