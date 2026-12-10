@@ -194,14 +194,19 @@ export function computeSubmissionCadence(
   const currentHourBj = bjNow.getUTCHours();
   const currentMinBj = bjNow.getUTCMinutes();
 
-  // 按北京时间 00..23 小时边界精确切分每一段采样
+  // 按北京时间 00..23 小时边界精确切分每一段采样（计算时间加权均值）
   const hourAcc = Array.from({ length: 24 }, () => ({
     sumSubs: 0,
     sumMin: 0,
-    minRate: Number.POSITIVE_INFINITY,
-    maxRate: Number.NEGATIVE_INFINITY,
+    rawMin: Number.POSITIVE_INFINITY,
+    rawMax: Number.NEGATIVE_INFINITY,
+    bucketMin: Number.POSITIVE_INFINITY,
+    bucketMax: Number.NEGATIVE_INFINITY,
     samples: 0,
   }));
+
+  // 同步聚合为等长 15 分钟桶（消除 2 分钟与 10 分钟不等长采样带来的泊松极值噪音）
+  const fifteenMinAcc = new Map<number, { sumSubs: number; sumMin: number }>();
 
   for (const s of segs) {
     let cursor = Math.floor((s.start + TZ_OFFSET_MS) / HOUR_MS) * HOUR_MS - TZ_OFFSET_MS;
@@ -215,12 +220,36 @@ export function computeSubmissionCadence(
         const b = hourAcc[bjHour]!;
         b.sumSubs += s.rate * ovMin;
         b.sumMin += ovMin;
-        b.minRate = Math.min(b.minRate, s.rate);
-        b.maxRate = Math.max(b.maxRate, s.rate);
+        b.rawMin = Math.min(b.rawMin, s.rate);
+        b.rawMax = Math.max(b.rawMax, s.rate);
         b.samples += 1;
       }
       cursor = next;
     }
+
+    let qCursor = Math.floor((s.start + TZ_OFFSET_MS) / FIFTEEN_MIN_MS) * FIFTEEN_MIN_MS - TZ_OFFSET_MS;
+    while (qCursor < s.end) {
+      const qNext = qCursor + FIFTEEN_MIN_MS;
+      const ovStart = Math.max(s.start, qCursor);
+      const ovEnd = Math.min(s.end, qNext);
+      const ovMin = (ovEnd - ovStart) / 60_000;
+      if (ovMin > 0) {
+        const entry = fifteenMinAcc.get(qCursor) ?? { sumSubs: 0, sumMin: 0 };
+        entry.sumSubs += s.rate * ovMin;
+        entry.sumMin += ovMin;
+        fifteenMinAcc.set(qCursor, entry);
+      }
+      qCursor = qNext;
+    }
+  }
+
+  for (const [bucketAt, v] of fifteenMinAcc) {
+    if (v.sumMin < 6) continue;
+    const rate = v.sumSubs / v.sumMin;
+    const bjHour = new Date(bucketAt + TZ_OFFSET_MS).getUTCHours();
+    const b = hourAcc[bjHour]!;
+    b.bucketMin = Math.min(b.bucketMin, rate);
+    b.bucketMax = Math.max(b.bucketMax, rate);
   }
 
   const rawAvgByHour = hourAcc.map((b) => (b.sumMin >= 2 ? round2(b.sumSubs / b.sumMin) : null));
@@ -243,11 +272,13 @@ export function computeSubmissionCadence(
 
   const hourly: HourlyCadence[] = hourAcc.map((b, hour) => {
     const avgRate = rawAvgByHour[hour]!;
+    const minVal = Number.isFinite(b.bucketMin) ? b.bucketMin : b.rawMin;
+    const maxVal = Number.isFinite(b.bucketMax) ? b.bucketMax : b.rawMax;
     return {
       hour,
       avgRate,
-      minRate: avgRate != null && Number.isFinite(b.minRate) ? round2(b.minRate) : null,
-      maxRate: avgRate != null && Number.isFinite(b.maxRate) ? round2(b.maxRate) : null,
+      minRate: avgRate != null && Number.isFinite(minVal) ? round2(minVal) : null,
+      maxRate: avgRate != null && Number.isFinite(maxVal) ? round2(maxVal) : null,
       coveredMin: Math.round(b.sumMin),
       samples: b.samples,
       tier: classifyTier(avgRate, quietThreshold, busyThreshold),

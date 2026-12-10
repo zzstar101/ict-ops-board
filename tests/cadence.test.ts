@@ -112,4 +112,22 @@ describe('submission cadence & judge stability window', () => {
     expect(cadence.sampleCount).toBe(3);
     expect(cadence.currentRatePerMin).toBeGreaterThan(5);
   });
+
+  test('computes hourly minRate/maxRate from uniform 15-min buckets instead of noisy 2-min ticks', () => {
+    // 北京时间 14:00 -> 15:00，每 2 分钟采样一次，交替 18 次/分 与 2 次/分（真实均值恒为 10 次/分）
+    const startUtc = Date.parse('2026-12-10T06:00:00.000Z'); // BJ 14:00
+    const ticks: SubmissionTick[] = [{ at: startUtc, totalSubs: 50_000 }];
+    let subs = 50_000;
+    for (let i = 1; i <= 30; i++) {
+      const rate = i % 2 === 1 ? 18 : 2;
+      subs += rate * 2;
+      ticks.push({ at: startUtc + i * 2 * 60_000, totalSubs: subs });
+    }
+    const res = computeSubmissionCadence(ticks, startUtc + 60 * 60_000);
+    const h14 = res.hourly[14]!;
+    expect(h14.avgRate).toBeCloseTo(10, 1);
+    // 等长 15 分钟重采样后，极值区间应稳定在均值附近（~8.5..11.5），而非 2 分钟原始极值 2..18
+    expect(h14.minRate!).toBeGreaterThan(8);
+    expect(h14.maxRate!).toBeLessThan(12);
+  });
 });

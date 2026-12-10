@@ -47,7 +47,8 @@ export function useSubmissionCadence(snap?: Snapshot | null): {
   const historyQuery = useQuery({
     queryKey: ['ict-history'],
     queryFn: fetchHistory,
-    staleTime: 60_000,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   });
 
   const cadence = useMemo(() => {
@@ -66,6 +67,12 @@ function fmtWaitDuration(min: number): string {
   if (min < 60) return `约 ${min} 分钟`;
   const h = min / 60;
   return h >= 10 ? `约 ${Math.round(h)} 小时` : `约 ${h.toFixed(1)} 小时`;
+}
+
+function fmtObservedDays(coveredMin: number): string {
+  if (coveredMin < 60) return `观测 ${coveredMin}m`;
+  const days = coveredMin / 60;
+  return `观测 ${days >= 10 ? Math.round(days) : days.toFixed(1)} 天`;
 }
 
 function fmtClockSlice(startMs: number, endMs: number, showDate: boolean): string {
@@ -131,6 +138,7 @@ export function SubmissionCadencePanel({
     cadence.spanHours >= 24
       ? `近 ${(cadence.spanHours / 24).toFixed(1)} 天`
       : `近 ${Math.max(1, Math.round(cadence.spanHours))} 小时`;
+  const isWarmingBaseline = cadence.spanHours < 120;
 
   return (
     <section id="cadence" className="editorial-panel scroll-mt-20 p-4">
@@ -161,9 +169,20 @@ export function SubmissionCadencePanel({
             </span>
           )}
         </div>
-        <div className="num text-[11px] text-[var(--ink-3)]">
-          基于{spanLabel} · {fmtInt(cadence.sampleCount)} 次采样
-          {cadence.peakToTroughRatio != null && ` · 峰谷差 ${cadence.peakToTroughRatio.toFixed(1)}×`}
+        <div className="num flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--ink-3)]">
+          <span>
+            基于{spanLabel} · {fmtInt(cadence.sampleCount)} 次采样
+            {cadence.peakToTroughRatio != null && ` · 峰谷差 ${cadence.peakToTroughRatio.toFixed(1)}×`}
+          </span>
+          {isWarmingBaseline && (
+            <span
+              className="rounded border border-[var(--rule)] bg-[var(--paper)] px-1.5 py-0.5 text-[10px] text-[var(--ink-2)]"
+              title="当前跨天样本尚不足 5 天（尚未覆盖完整工作日+周末周期），系统正持续 14 天滚动沉淀，满 7 天后基线更稳"
+            >
+              基线积累中
+            </span>
+          )}
+          <span title="页面前台开启时每分钟自动同步实时负载">更新于 {fmtTime(cadence.updatedAt, true)}</span>
         </div>
       </div>
 
@@ -189,8 +208,14 @@ export function SubmissionCadencePanel({
                       ? 'text-[var(--signal)]'
                       : 'text-[var(--ink-3)]',
                 )}
+                title={
+                  isWarmingBaseline
+                    ? `基于${spanLabel}同时段均值对比（样本满 7 天后参考性更强）`
+                    : `与近 14 天内该小时历史均值对比`
+                }
               >
-                较平日此时 {cadence.vsBaselinePct > 0 ? `+${cadence.vsBaselinePct}%` : `${cadence.vsBaselinePct}%`}
+                {isWarmingBaseline ? '较近期同时段' : '较平日同时段'}{' '}
+                {cadence.vsBaselinePct > 0 ? `+${cadence.vsBaselinePct}%` : `${cadence.vsBaselinePct}%`}
               </span>
             )}
           </div>
@@ -256,9 +281,10 @@ export function SubmissionCadencePanel({
                   <span className="text-[var(--ink-3)]">
                     ({fmtInt(Math.round(activeHour.avgRate * 60))}/h
                     {activeHour.minRate != null && activeHour.maxRate != null
-                      ? ` · 波动 ${activeHour.minRate.toFixed(1)}~${activeHour.maxRate.toFixed(1)}`
+                      ? ` · 15m区间 ${activeHour.minRate.toFixed(1)}~${activeHour.maxRate.toFixed(1)}`
                       : ''}
-                    )
+                    {' · '}
+                    {fmtObservedDays(activeHour.coveredMin)})
                   </span>
                 </>
               ) : (
@@ -291,7 +317,7 @@ export function SubmissionCadencePanel({
                 高峰 ≥{cadence.busyThreshold.toFixed(1)}/分
               </span>
             </div>
-            <span>细竖线 = 实测极值区间</span>
+            <span>细竖线 = 15m 桶极值区间</span>
           </div>
         </div>
 
