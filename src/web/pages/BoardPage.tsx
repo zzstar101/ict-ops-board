@@ -150,12 +150,12 @@ export function BoardPage() {
     : 'ICT 算子赛实时看板';
   const pageTitle = unread > 0 ? `(${unread}) ${baseTitle}` : baseTitle;
 
-  const navTabs: { id: Tab; label: string }[] = [
-    { id: 'total', label: '总榜总览' },
-    { id: 'problem', label: `单题算子榜 (${snap?.problems.length ?? 10})` },
-    { id: 'analysis', label: '榜首与提分分析' },
-    { id: 'dist', label: '分布与频率走势' },
-    { id: 'activity', label: '近期动态' },
+  const navTabs: { id: Tab; label: string; shortLabel: string }[] = [
+    { id: 'total', label: '总榜总览', shortLabel: '总榜' },
+    { id: 'problem', label: `单题算子榜 (${snap?.problems.length ?? 10})`, shortLabel: `单题(${snap?.problems.length ?? 10})` },
+    { id: 'analysis', label: '榜首与提分分析', shortLabel: '榜首分析' },
+    { id: 'dist', label: '分布与频率走势', shortLabel: '频率走势' },
+    { id: 'activity', label: '近期动态', shortLabel: '动态' },
   ];
 
   return (
@@ -183,7 +183,7 @@ export function BoardPage() {
           {/* Swiss Underline Navigation Bar (sticky below header on mobile/desktop) */}
           <div className="sticky top-13 z-20 border-b border-[var(--rule)] bg-[var(--surface)]/95 backdrop-blur-md">
             <nav
-              className="no-scrollbar mx-auto flex max-w-[1360px] gap-4 overflow-x-auto px-3 sm:gap-6 sm:px-6"
+              className="no-scrollbar mx-auto flex max-w-[1360px] justify-between gap-2 overflow-x-auto px-3 sm:justify-start sm:gap-6 sm:px-6"
               role="tablist"
               aria-label="看板视图"
             >
@@ -196,7 +196,8 @@ export function BoardPage() {
                   className="editorial-tab"
                   onClick={() => setSearch({ tab: t.id === 'total' ? undefined : t.id, q: undefined }, false)}
                 >
-                  {t.label}
+                  <span className="sm:hidden">{t.shortLabel}</span>
+                  <span className="hidden sm:inline">{t.label}</span>
                 </button>
               ))}
             </nav>
