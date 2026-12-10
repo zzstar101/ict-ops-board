@@ -5,14 +5,18 @@
 //   2. 维护 team_problem_peaks 历史峰值表，捕捉「故意刷低分 / 交 RE/TLE/WA 藏后手」前的真实高分与 est_hid；
 //   3. 自动打标行为意图（sandbag / probe / restore / hidden_gain / visible_spike / crown / pb / new / submit）；
 //   4. 记录每轮总榜提交数增量（subs_delta），即便队伍在巡检间隔内快速试探并切回，也能捕捉提交爆发。
+import { computeSubmissionCadence } from '../shared/cadence.ts';
 import { visibleEfficiencyOf } from '../shared/insights.ts';
 import type {
   ChangeSignal,
   ChangesPayload,
+  HistoryPoint,
   ProblemChangeRecord,
   ProblemRow,
   SandbagAlert,
   Snapshot,
+  SubmissionCadence,
+  SubmissionTick,
   TeamHistoryPayload,
   TeamProblemPeak,
   TotalChangeRecord,
@@ -27,6 +31,8 @@ export interface SqlDriver {
 
 const MAX_PROBLEM_CHANGES = 120_000;
 const MAX_TOTAL_CHANGES = 60_000;
+const TICK_MIN_INTERVAL_MS = 120_000;
+const TICK_RETENTION_MS = 14 * 86_400_000;
 
 const VALID_SIGNALS = new Set<ChangeSignal>([
   'crown',
@@ -358,6 +364,8 @@ export class ChangeLedger {
   private trackedSince: number | null = null;
   private peakCache = new Map<string, number>();
   private writesSincePrune = 0;
+  private lastTickAt = 0;
+  private ticksSincePrune = 0;
 
   constructor(
     private db: SqlDriver,
@@ -444,6 +452,15 @@ export class ChangeLedger {
     `);
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_ttc_team_time ON team_total_changes (team_key, detected_at DESC, id DESC)');
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_ttc_time ON team_total_changes (detected_at DESC, id DESC)');
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS submission_ticks (
+        at INTEGER PRIMARY KEY,
+        total_subs INTEGER NOT NULL
+      )
+    `);
+    const lastTick = this.db.query<{ m: number | null }>('SELECT MAX(at) AS m FROM submission_ticks')[0];
+    this.lastTickAt = lastTick?.m != null && Number.isFinite(Number(lastTick.m)) ? Number(lastTick.m) : 0;
 
     const row = this.db.query<{ v: string }>('SELECT v FROM ledger_meta WHERE k = ?', 'tracked_since')[0];
     if (row) {
@@ -818,6 +835,62 @@ export class ChangeLedger {
       changes: rows.map(mapProblemChange),
       sandbagAlerts,
     };
+  }
+
+  /** 把既有 HistoryPoint 历史采样导入 submission_ticks（避免 KV 360 点滚动淘汰后丢失 24h 频谱基线） */
+  seedSubmissionTicks(points: readonly HistoryPoint[]): number {
+    let added = 0;
+    for (const p of points) {
+      if (!Number.isFinite(p.at) || p.at <= 0 || !Number.isFinite(p.submissionCount) || p.submissionCount <= 0) continue;
+      this.db.exec('INSERT OR IGNORE INTO submission_ticks (at, total_subs) VALUES (?, ?)', Math.round(p.at), Math.round(p.submissionCount));
+      if (p.at > this.lastTickAt) this.lastTickAt = Math.round(p.at);
+      added += 1;
+    }
+    return added;
+  }
+
+  /** 记录全赛场总提交数心跳（至少每 2 分钟落 1 点，滚动保留 14 天） */
+  recordSubmissionTick(totalSubs: number, at = Date.now()): boolean {
+    if (!Number.isFinite(totalSubs) || totalSubs <= 0 || !Number.isFinite(at) || at <= 0) return false;
+    const ts = Math.round(at);
+    if (this.lastTickAt > 0 && ts - this.lastTickAt < TICK_MIN_INTERVAL_MS) return false;
+    this.db.exec('INSERT OR REPLACE INTO submission_ticks (at, total_subs) VALUES (?, ?)', ts, Math.round(totalSubs));
+    if (ts > this.lastTickAt) this.lastTickAt = ts;
+    this.ticksSincePrune += 1;
+    if (this.ticksSincePrune >= 60) {
+      this.ticksSincePrune = 0;
+      this.db.exec('DELETE FROM submission_ticks WHERE at < ?', ts - TICK_RETENTION_MS);
+    }
+    return true;
+  }
+
+  getSubmissionTicks(sinceMs = Date.now() - TICK_RETENTION_MS): SubmissionTick[] {
+    const rows = this.db.query<{ at: number; total_subs: number }>(
+      'SELECT at, total_subs FROM submission_ticks WHERE at >= ? ORDER BY at ASC',
+      Math.round(sinceMs),
+    );
+    return rows.map((r) => ({ at: Number(r.at), totalSubs: Number(r.total_subs) }));
+  }
+
+  getSubmissionCadence(
+    fallbackPoints: readonly HistoryPoint[] = [],
+    liveSnap: Snapshot | null = null,
+    now = Date.now(),
+  ): SubmissionCadence {
+    const ticks = this.getSubmissionTicks(now - TICK_RETENTION_MS);
+    if (!ticks.length && fallbackPoints.length) {
+      for (const p of fallbackPoints) {
+        if (p.submissionCount > 0) ticks.push({ at: p.at, totalSubs: p.submissionCount });
+      }
+    }
+    if (liveSnap && liveSnap.contest.submissionCount > 0) {
+      const snapAt = liveSnap.total.fetchedAt || Date.parse(liveSnap.generatedAt) || now;
+      const last = ticks[ticks.length - 1];
+      if (!last || snapAt > last.at + 30_000) {
+        ticks.push({ at: snapAt, totalSubs: liveSnap.contest.submissionCount });
+      }
+    }
+    return computeSubmissionCadence(ticks, now);
   }
 
   /** 运维后台统计：账本行数、24h 变动量与行为信号分布 */

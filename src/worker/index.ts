@@ -108,6 +108,7 @@ export class BoardHub extends DurableObject<Env> {
         ctx.storage.sql.exec(sql, ...params).toArray() as unknown as T[],
     };
     this.ledger = new ChangeLedger(sqlDriver, IDLE_POLL_INTERVAL_MS / 1000);
+    if (this.points.length) this.ledger.seedSubmissionTicks(this.points);
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -139,9 +140,14 @@ export class BoardHub extends DurableObject<Env> {
     return { armed: nextAlarm != null, nextAlarm, lastCheckedAt: this.checkedAt };
   }
 
-  /** RPC：读取持久化的历史分数线 / tbest 趋势与全站异动事件 */
+  /** RPC：读取持久化的历史分数线 / tbest 趋势、全站异动事件与 24h 提交频率画像 */
   async history(): Promise<HistoryPayload> {
-    return { ok: true, points: this.points, events: this.events };
+    return {
+      ok: true,
+      points: this.points,
+      events: this.events,
+      cadence: this.ledger.getSubmissionCadence(this.points, this.lastSnap, Date.now()),
+    };
   }
 
   /** RPC：读取单支队伍的全量变动历史、行为标签与历史峰值 */
@@ -201,7 +207,8 @@ export class BoardHub extends DurableObject<Env> {
     const nextDigest = computeSnapshotDigest(snap);
     const kv = this.ctx.storage.kv;
 
-    // 定期追加轻量全局历史点
+    // 定期追加轻量全局历史点与 2 分钟提交频率心跳
+    this.ledger.recordSubmissionTick(snap.contest.submissionCount, now);
     const nextPoint = extractHistoryPoint(snap, now);
     const nextPoints = appendHistoryPoint(this.points, nextPoint);
     if (nextPoints !== this.points) {

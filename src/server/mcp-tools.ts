@@ -1,6 +1,7 @@
 // 公开只读 MCP 工具：8 个有界、免认证的查榜、行为追踪与分析工具。
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { cadenceFromHistoryPoints, fmtHourRange } from '../shared/cadence.ts';
 import {
   compareTeams,
   computeCutoffs,
@@ -532,6 +533,9 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
               .catch(() => null)
           : null;
 
+        const cadence =
+          hist?.cadence ?? (hist?.points.length ? cadenceFromHistoryPoints(hist.points, snap, at) : null);
+
         return {
           ok: true,
           status: items.length || events.length || (ledgerRes?.changes.length ?? 0) ? 'ok' : 'empty',
@@ -539,6 +543,25 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
           meta: buildMeta(snap.total.fetchedAt, snap.total.stale, snap.total.error, at, snap.generatedAt),
           pollIntervalSec: ledgerRes?.pollIntervalSec ?? 150,
           trackedSince: safeIso(ledgerRes?.trackedSince),
+          submissionCadence: cadence
+            ? {
+                currentRatePerMin: cadence.currentRatePerMin,
+                currentTier: cadence.currentTier,
+                rate1hPerMin: cadence.rate1hPerMin,
+                subs1h: cadence.subs1h,
+                subs24h: cadence.subs24h,
+                vsBaselinePct: cadence.vsBaselinePct,
+                quietWindow: cadence.quietWindow
+                  ? { ...cadence.quietWindow, label: fmtHourRange(cadence.quietWindow.startHour, cadence.quietWindow.endHour) }
+                  : null,
+                peakWindow: cadence.peakWindow
+                  ? { ...cadence.peakWindow, label: fmtHourRange(cadence.peakWindow.startHour, cadence.peakWindow.endHour) }
+                  : null,
+                peakToTroughRatio: cadence.peakToTroughRatio,
+                nextQuietInMin: cadence.nextQuietInMin,
+                spanHours: cadence.spanHours,
+              }
+            : null,
           totalSubmissions: items.length,
           submissions: items.slice(0, args.limit),
           trackedChanges: ledgerRes?.changes ?? [],

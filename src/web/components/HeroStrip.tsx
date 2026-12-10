@@ -1,10 +1,21 @@
+import { fmtHourRange } from '../../shared/cadence.ts';
 import { fmtCompact, fmtFullTime, fmtInt, fmtScore } from '../../shared/format.ts';
 import { batchScheduleProgress, operatorBatchScheduleLabel } from '../../shared/schedule.ts';
 import type { Snapshot } from '../../shared/types.ts';
 import { useNow } from '../lib/hooks.ts';
+import { LOAD_TIER_META, useSubmissionCadence } from './SubmissionCadencePanel.tsx';
 
-export function HeroStrip({ snap, onOpenTeam }: { snap: Snapshot; onOpenTeam: (key: string) => void }) {
+export function HeroStrip({
+  snap,
+  onOpenTeam,
+  onOpenCadence,
+}: {
+  snap: Snapshot;
+  onOpenTeam: (key: string) => void;
+  onOpenCadence?: () => void;
+}) {
   const now = useNow(60_000);
+  const { cadence } = useSubmissionCadence(snap);
   const { contest, total, problems } = snap;
   const topTeam = total.rows[0] ?? null;
   const probCount = problems.length;
@@ -147,12 +158,42 @@ export function HeroStrip({ snap, onOpenTeam }: { snap: Snapshot; onOpenTeam: (k
           </div>
 
           <div className="border-l border-[var(--rule)] pl-5 max-lg:pl-4">
-            <div className="text-xs text-[var(--ink-2)]">累计评测提交</div>
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-[var(--ink-2)]">
+              <span>累计评测提交</span>
+              {cadence?.currentRatePerMin != null && (
+                <button
+                  type="button"
+                  onClick={onOpenCadence}
+                  title={`当前提交频率 ${cadence.currentRatePerMin.toFixed(1)} 次/分（约 ${Math.round(cadence.currentRatePerMin * 60)} 次/小时）· 点击查看 24 小时低波动冲分时段`}
+                  className="num inline-flex cursor-pointer items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10.5px] font-medium transition-opacity hover:opacity-85"
+                  style={{
+                    color: LOAD_TIER_META[cadence.currentTier].color,
+                    backgroundColor: LOAD_TIER_META[cadence.currentTier].bg,
+                    borderColor: LOAD_TIER_META[cadence.currentTier].border,
+                  }}
+                >
+                  <span
+                    className="size-1.5 rounded-full"
+                    style={{ backgroundColor: LOAD_TIER_META[cadence.currentTier].color }}
+                  />
+                  {LOAD_TIER_META[cadence.currentTier].short} · {cadence.currentRatePerMin.toFixed(1)}/分
+                </button>
+              )}
+            </div>
             <div className="num mt-1 text-2xl font-light tracking-tight text-[var(--ink)] sm:text-[28px]">
               {fmtCompact(contest.submissionCount)}
             </div>
-            <div className="num mt-0.5 text-xs text-[var(--ink-3)]">
-              均 {total.rows.length ? fmtScore(contest.submissionCount / total.rows.length, 0) : '—'} 次 / 上榜队
+            <div className="num mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-[var(--ink-3)]">
+              <span>均 {total.rows.length ? fmtScore(contest.submissionCount / total.rows.length, 0) : '—'} 次/队</span>
+              {cadence?.quietWindow && (
+                <button
+                  type="button"
+                  onClick={onOpenCadence}
+                  className="cursor-pointer text-[var(--pass)] underline decoration-[var(--pass)]/40 underline-offset-2 hover:decoration-[var(--pass)]"
+                >
+                  低谷 {fmtHourRange(cadence.quietWindow.startHour, cadence.quietWindow.endHour)} →
+                </button>
+              )}
             </div>
           </div>
         </div>

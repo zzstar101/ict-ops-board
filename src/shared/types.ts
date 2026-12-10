@@ -282,11 +282,74 @@ export interface PersistedEvent {
   detectedAt: number;
 }
 
+/** 评测机提交负载分级（用于判断机器性能抖动风险） */
+export type LoadTier = 'quiet' | 'moderate' | 'busy' | 'none';
+
+/** 全赛场总提交计数心跳点（用于精确还原全量提交频率，含 WA/CE/TLE/RE） */
+export interface SubmissionTick {
+  at: number;
+  totalSubs: number;
+}
+
+/** 按北京时间（UTC+8）00..23 聚合的分时段提交负载画像 */
+export interface HourlyCadence {
+  hour: number;
+  avgRate: number | null;
+  minRate: number | null;
+  maxRate: number | null;
+  coveredMin: number;
+  samples: number;
+  tier: LoadTier;
+}
+
+/** 近期提交频率时间桶（15m 或 1h） */
+export interface CadenceBucket {
+  at: number;
+  endAt: number;
+  rate: number;
+  subs: number;
+  tier: LoadTier;
+}
+
+/** 连续多小时低谷 / 高峰窗口摘要 */
+export interface CadenceWindowSummary {
+  startHour: number;
+  endHour: number;
+  avgRate: number;
+}
+
+/** 提交频率与评测机低波动窗口分析 */
+export interface SubmissionCadence {
+  updatedAt: number;
+  sampleCount: number;
+  spanHours: number;
+  currentRatePerMin: number | null;
+  currentTier: LoadTier;
+  rate1hPerMin: number | null;
+  subs1h: number | null;
+  subs24h: number | null;
+  currentHourBj: number;
+  currentHourBaseline: number | null;
+  vsBaselinePct: number | null;
+  quietThreshold: number;
+  busyThreshold: number;
+  peakToTroughRatio: number | null;
+  quietWindow: CadenceWindowSummary | null;
+  peakWindow: CadenceWindowSummary | null;
+  /** 距离下一个低波动时段开始还有多少分钟（0 表示当前正处于低波动时段） */
+  nextQuietInMin: number | null;
+  nextQuietHour: number | null;
+  hourly: HourlyCadence[];
+  recent15m: CadenceBucket[];
+  recent1h: CadenceBucket[];
+}
+
 /** /api/history */
 export interface HistoryPayload {
   ok: true;
   points: HistoryPoint[];
   events: PersistedEvent[];
+  cadence?: SubmissionCadence;
 }
 
 /** WebSocket 轻量心跳帧（榜单无变化时免广播 685KB 快照） */

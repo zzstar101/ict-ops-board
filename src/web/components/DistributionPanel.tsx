@@ -5,6 +5,7 @@ import { computeCutoffs, scoreHistogram, TIER_RANKS } from '../../shared/insight
 import type { HistoryPoint, Snapshot } from '../../shared/types.ts';
 import { fetchHistory } from '../lib/api.ts';
 import { useStars } from '../lib/stars.ts';
+import { SubmissionCadencePanel } from './SubmissionCadencePanel.tsx';
 import { cx } from './ui.tsx';
 
 export function DistributionPanel({
@@ -89,6 +90,9 @@ export function DistributionPanel({
           </div>
         )}
       </section>
+
+      {/* Judge Submission Cadence & Low-Jitter Windows */}
+      <SubmissionCadencePanel snap={snap} />
 
       {/* Historical Cutoff & tbest Convergence Trends */}
       <div className="grid gap-4 lg:grid-cols-2">

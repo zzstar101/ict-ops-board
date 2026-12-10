@@ -136,6 +136,13 @@ export function BoardPage() {
     [setSearch],
   );
 
+  const openCadence = useCallback(() => {
+    setSearch({ tab: 'dist' }, false);
+    setTimeout(() => {
+      document.getElementById('cadence')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  }, [setSearch]);
+
   const baseTitle = snap
     ? tab === 'problem'
       ? `${snap.problems.find((p) => p.meta.slug === activeProblemSlug)?.meta.title || '单题榜'} - ICT 算子赛实时看板`
@@ -147,7 +154,7 @@ export function BoardPage() {
     { id: 'total', label: '总榜总览' },
     { id: 'problem', label: `单题算子榜 (${snap?.problems.length ?? 10})` },
     { id: 'analysis', label: '榜首与提分分析' },
-    { id: 'dist', label: '分数分布与走势' },
+    { id: 'dist', label: '分布与频率走势' },
     { id: 'activity', label: '近期动态' },
   ];
 
@@ -171,7 +178,7 @@ export function BoardPage() {
         </main>
       ) : (
         <>
-          <HeroStrip snap={snap} onOpenTeam={openTeam} />
+          <HeroStrip snap={snap} onOpenTeam={openTeam} onOpenCadence={openCadence} />
 
           {/* Swiss Underline Navigation Bar */}
           <div className="border-b border-[var(--rule)] bg-[var(--surface)]">

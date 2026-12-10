@@ -86,6 +86,7 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 
 function recordSnapshot(snap: Snapshot, now = Date.now()) {
   const nextDigest = computeSnapshotDigest(snap);
+  ledger.recordSubmissionTick(snap.contest.submissionCount, now);
   historyPoints = appendHistoryPoint(historyPoints, extractHistoryPoint(snap, now));
   const changed = !latestDigest || nextDigest !== latestDigest;
   if (changed && latest) {
@@ -151,6 +152,7 @@ const api = createApi({
     ok: true,
     points: historyPoints,
     events: historyEvents,
+    cadence: ledger.getSubmissionCadence(historyPoints, latest, Date.now()),
   }),
   teamHistory: async (_c, teamKey, opts) => ledger.getTeamHistory(teamKey, opts),
   recentChanges: async (_c, opts) => ledger.getRecentChanges(latest, opts),
@@ -166,6 +168,7 @@ const api = createApi({
       ok: true,
       points: historyPoints,
       events: historyEvents,
+      cadence: ledger.getSubmissionCadence(historyPoints, latest, Date.now()),
     }),
     getTeamHistory: async (teamKey, opts) => ledger.getTeamHistory(teamKey, opts),
     getRecentChanges: async (opts) => ledger.getRecentChanges(latest, opts),
