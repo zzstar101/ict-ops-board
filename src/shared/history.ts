@@ -108,27 +108,71 @@ export function appendHistoryPoint(
   return out.length > maxPoints ? out.slice(out.length - maxPoints) : out;
 }
 
-/** 合并并截断持久化事件流（优先保留 crown / tbest 与高排名刷分事件） */
+/**
+ * 对长期归档的历史采样点做多分辨率抽稀，保证全赛季（数月）走势既不丢早期基线，响应体也保持轻量：
+ *   - 永远保留首点与末点；
+ *   - 近 48 小时：保留全部高密度采样（10~30 分钟粒度）；
+ *   - 2 ~ 14 天前：每 2 小时保留 1 点（跨日界线额外保留）；
+ *   - 14 天以前：每 6 小时保留 1 点。
+ */
+export function downsampleHistoryPoints(points: readonly HistoryPoint[], now = Date.now()): HistoryPoint[] {
+  if (points.length <= 2) return [...points];
+  const sorted = [...points].sort((a, b) => a.at - b.at);
+  const out: HistoryPoint[] = [sorted[0]!];
+  let lastKept = sorted[0]!;
+  const lastIdx = sorted.length - 1;
+
+  for (let i = 1; i < lastIdx; i++) {
+    const p = sorted[i]!;
+    const ageMs = now - p.at;
+    if (ageMs <= 48 * 3_600_000) {
+      out.push(p);
+      lastKept = p;
+      continue;
+    }
+    const minGap = ageMs <= 14 * 86_400_000 ? 2 * 3_600_000 : 6 * 3_600_000;
+    const dayFlipped = bjDayOf(lastKept.at) !== bjDayOf(p.at);
+    if (p.at - lastKept.at >= minGap || dayFlipped) {
+      out.push(p);
+      lastKept = p;
+    }
+  }
+
+  const tail = sorted[lastIdx]!;
+  if (tail.at !== lastKept.at) out.push(tail);
+  return out;
+}
+
+/** 合并并截断持久化事件流（优先长期保护 crown / tbest 里程碑，避免被高频 Top30 提交挤出） */
 export function mergeHistoryEvents(
   existing: PersistedEvent[],
   incoming: PersistedEvent[],
-  { maxEvents = 200, maxAgeMs = 7 * 86_400_000, now = Date.now() } = {},
+  { maxEvents = 400, maxAgeMs = 30 * 86_400_000, now = Date.now() } = {},
 ): PersistedEvent[] {
   const important = incoming.filter(
     (e) => e.kind === 'crown' || e.kind === 'tbest' || (e.kind === 'submit' && e.rank <= 30),
   );
-  if (!important.length) {
-    return existing.filter((e) => now - e.detectedAt <= maxAgeMs).slice(0, maxEvents);
-  }
+  const pool = important.length ? [...important, ...existing] : existing;
+
   const seen = new Set<string>();
-  const merged: PersistedEvent[] = [];
-  for (const evt of [...important, ...existing]) {
+  const milestones: PersistedEvent[] = [];
+  const submits: PersistedEvent[] = [];
+  const milestoneCap = Math.max(1, Math.round(maxEvents * 0.65));
+
+  for (const evt of pool) {
     if (now - evt.detectedAt > maxAgeMs) continue;
     const dedupeKey = `${evt.kind}:${evt.boardId}:${evt.teamKey}:${Math.round(evt.score * 100)}:${evt.detail ?? ''}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
-    merged.push(evt);
-    if (merged.length >= maxEvents) break;
+    if (evt.kind === 'crown' || evt.kind === 'tbest') {
+      if (milestones.length < milestoneCap) milestones.push(evt);
+    } else if (submits.length < maxEvents) {
+      submits.push(evt);
+    }
   }
-  return merged;
+
+  const keptSubmits = submits.slice(0, Math.max(0, maxEvents - milestones.length));
+  return [...milestones, ...keptSubmits]
+    .sort((a, b) => b.detectedAt - a.detectedAt)
+    .slice(0, maxEvents);
 }

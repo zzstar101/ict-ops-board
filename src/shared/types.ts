@@ -348,6 +348,8 @@ export interface SubmissionCadence {
 export interface HistoryPayload {
   ok: true;
   points: HistoryPoint[];
+  /** SQLite 归档的原始采样点总数（points 经多分辨率抽稀返回） */
+  totalPoints?: number;
   events: PersistedEvent[];
   cadence?: SubmissionCadence;
 }
@@ -462,6 +464,9 @@ export interface TeamHistoryPayload {
   peaks: TeamProblemPeak[];
   totalChanges: TotalChangeRecord[];
   problemChanges: ProblemChangeRecord[];
+  totalProblemChanges?: number;
+  hasMore?: boolean;
+  nextBeforeId?: number | null;
 }
 
 /** /api/changes */
@@ -470,7 +475,10 @@ export interface ChangesPayload {
   pollIntervalSec: number;
   trackedSince: number | null;
   totalRecorded: number;
+  matchedCount?: number;
   peakTrackedCount: number;
   changes: ProblemChangeRecord[];
   sandbagAlerts: SandbagAlert[];
+  hasMore?: boolean;
+  nextBeforeId?: number | null;
 }

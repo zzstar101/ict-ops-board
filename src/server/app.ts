@@ -30,10 +30,14 @@ export interface ApiOptions<E extends Env> {
   /** 可选：直接透传预压缩 gzip 快照（免 Worker 二次反序列化 + JSON.stringify） */
   snapshotGzip?: (c: Context<E>, force: boolean) => Promise<{ gz: ArrayBuffer; via: string } | null>;
   history?: (c: Context<E>) => Promise<HistoryPayload>;
-  teamHistory?: (c: Context<E>, teamKey: string, opts: { slug: string; limit: number }) => Promise<TeamHistoryPayload>;
+  teamHistory?: (
+    c: Context<E>,
+    teamKey: string,
+    opts: { slug: string; limit: number; beforeId: number },
+  ) => Promise<TeamHistoryPayload>;
   recentChanges?: (
     c: Context<E>,
-    opts: { slug: string; teamKey: string; signal: string; limit: number; sinceMs: number },
+    opts: { slug: string; teamKey: string; signal: string; limit: number; sinceMs: number; beforeId: number },
   ) => Promise<ChangesPayload>;
   stats?: (c: Context<E>) => { backend: StatsBackend; key: string; ctx: HitContext } | null;
   online?: (c: Context<E>) => Promise<OnlineInfo>;
@@ -149,6 +153,8 @@ export function createApi<E extends Env = Env>(opts: ApiOptions<E>) {
     if (!teamKey) return c.json({ error: 'missing team key' }, 400);
     const slug = (c.req.query('slug') || '').trim().toLowerCase();
     const limit = Math.max(1, Math.min(300, Number(c.req.query('limit') || 120) || 120));
+    const beforeRaw = Number(c.req.query('beforeId') || 0);
+    const beforeId = Number.isFinite(beforeRaw) && beforeRaw > 0 ? Math.floor(beforeRaw) : 0;
     if (!opts.teamHistory) {
       return c.json<TeamHistoryPayload>({
         ok: true,
@@ -158,9 +164,12 @@ export function createApi<E extends Env = Env>(opts: ApiOptions<E>) {
         peaks: [],
         totalChanges: [],
         problemChanges: [],
+        totalProblemChanges: 0,
+        hasMore: false,
+        nextBeforeId: null,
       });
     }
-    return c.json(await opts.teamHistory(c, teamKey, { slug, limit }));
+    return c.json(await opts.teamHistory(c, teamKey, { slug, limit, beforeId }));
   });
 
   api.get('/changes', async (c) => {
@@ -169,19 +178,24 @@ export function createApi<E extends Env = Env>(opts: ApiOptions<E>) {
     const signal = (c.req.query('signal') || '').trim().toLowerCase();
     const limit = Math.max(1, Math.min(300, Number(c.req.query('limit') || 120) || 120));
     const hours = Number(c.req.query('hours') || 0);
-    const sinceMs = Number.isFinite(hours) && hours > 0 ? Date.now() - Math.min(168, hours) * 3600_000 : 0;
+    const sinceMs = Number.isFinite(hours) && hours > 0 ? Date.now() - Math.min(720, hours) * 3600_000 : 0;
+    const beforeRaw = Number(c.req.query('beforeId') || 0);
+    const beforeId = Number.isFinite(beforeRaw) && beforeRaw > 0 ? Math.floor(beforeRaw) : 0;
     if (!opts.recentChanges) {
       return c.json<ChangesPayload>({
         ok: true,
         pollIntervalSec: 150,
         trackedSince: null,
         totalRecorded: 0,
+        matchedCount: 0,
         peakTrackedCount: 0,
         changes: [],
         sandbagAlerts: [],
+        hasMore: false,
+        nextBeforeId: null,
       });
     }
-    return c.json(await opts.recentChanges(c, { slug, teamKey, signal, limit, sinceMs }));
+    return c.json(await opts.recentChanges(c, { slug, teamKey, signal, limit, sinceMs, beforeId }));
   });
 
   api.get('/board/:id', async (c) => {

@@ -87,7 +87,12 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 function recordSnapshot(snap: Snapshot, now = Date.now()) {
   const nextDigest = computeSnapshotDigest(snap);
   ledger.recordSubmissionTick(snap.contest.submissionCount, now);
-  historyPoints = appendHistoryPoint(historyPoints, extractHistoryPoint(snap, now));
+  const nextPoint = extractHistoryPoint(snap, now);
+  const nextPoints = appendHistoryPoint(historyPoints, nextPoint);
+  if (nextPoints !== historyPoints) {
+    historyPoints = nextPoints;
+    ledger.recordHistoryPoint(nextPoint);
+  }
   const changed = !latestDigest || nextDigest !== latestDigest;
   if (changed && latest) {
     ledger.recordDiff(latest, snap, now);
@@ -148,12 +153,18 @@ const api = createApi({
     latest = snap;
     return { snap, via: 'upstream' };
   },
-  history: async (): Promise<HistoryPayload> => ({
-    ok: true,
-    points: historyPoints,
-    events: historyEvents,
-    cadence: ledger.getSubmissionCadence(historyPoints, latest, Date.now()),
-  }),
+  history: async (): Promise<HistoryPayload> => {
+    const now = Date.now();
+    const archive = ledger.getMultiResHistoryPoints(now);
+    const points = archive.points.length ? archive.points : historyPoints;
+    return {
+      ok: true,
+      points,
+      totalPoints: archive.totalPoints || points.length,
+      events: historyEvents,
+      cadence: ledger.getSubmissionCadence(points, latest, now),
+    };
+  },
   teamHistory: async (_c, teamKey, opts) => ledger.getTeamHistory(teamKey, opts),
   recentChanges: async (_c, opts) => ledger.getRecentChanges(latest, opts),
   mcpSource: {
@@ -164,12 +175,18 @@ const api = createApi({
       latest = snap;
       return snap;
     },
-    getHistory: async (): Promise<HistoryPayload> => ({
-      ok: true,
-      points: historyPoints,
-      events: historyEvents,
-      cadence: ledger.getSubmissionCadence(historyPoints, latest, Date.now()),
-    }),
+    getHistory: async (): Promise<HistoryPayload> => {
+      const now = Date.now();
+      const archive = ledger.getMultiResHistoryPoints(now);
+      const points = archive.points.length ? archive.points : historyPoints;
+      return {
+        ok: true,
+        points,
+        totalPoints: archive.totalPoints || points.length,
+        events: historyEvents,
+        cadence: ledger.getSubmissionCadence(points, latest, now),
+      };
+    },
     getTeamHistory: async (teamKey, opts) => ledger.getTeamHistory(teamKey, opts),
     getRecentChanges: async (opts) => ledger.getRecentChanges(latest, opts),
     now: () => Date.now(),
@@ -193,7 +210,7 @@ const api = createApi({
     lastSnapshotAt: latest ? Date.parse(latest.generatedAt) || null : null,
     lastRefreshMs,
     nextAlarmAt: null,
-    historyPointCount: historyPoints.length,
+    historyPointCount: Math.max(historyPoints.length, ledger.getHistoryPointCount()),
     dbSizeBytes: null,
     ...ledger.getOpsSummary(Date.now()),
   }),

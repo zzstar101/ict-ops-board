@@ -215,4 +215,64 @@ describe('ChangeLedger tactical tracking (sandbag, probe, restore, peaks)', () =
     expect(rec.signal).toBe('hidden_gain');
     expect(rec.estHid!).toBeGreaterThan(rec.prevEstHid! + 7);
   });
+
+  test('supports cursor pagination (beforeId) and lossless SQLite history_points archival', () => {
+    const ledger = new ChangeLedger(memorySqlDriver(), 150);
+    let prev = makeSnap({ alphaScore: 70, alphaAt: '2026-12-08T01:00:00.000Z', alphaSubs: 1 });
+    ledger.syncPeaks(prev, 1000);
+    for (let i = 1; i <= 5; i++) {
+      const next = makeSnap({
+        alphaScore: 70 + i * 2,
+        alphaAt: `2026-12-08T01:0${i}:00.000Z`,
+        alphaSubs: 1 + i,
+      });
+      ledger.recordDiff(prev, next, 1000 + i * 60_000);
+      prev = next;
+    }
+
+    // Page 1 (limit=2) -> 2 rows, hasMore=true, matchedCount=5
+    const p1 = ledger.getRecentChanges(prev, { limit: 2 });
+    expect(p1.matchedCount).toBe(5);
+    expect(p1.changes).toHaveLength(2);
+    expect(p1.hasMore).toBe(true);
+    expect(p1.nextBeforeId).toBe(p1.changes[1]!.id);
+
+    // Page 2 (beforeId) -> next 2 rows, zero overlap
+    const p2 = ledger.getRecentChanges(prev, { limit: 2, beforeId: p1.nextBeforeId! });
+    expect(p2.changes).toHaveLength(2);
+    expect(p2.hasMore).toBe(true);
+    expect(p2.changes[0]!.id).toBeLessThan(p1.changes[1]!.id);
+
+    // Page 3 -> final 1 row, hasMore=false
+    const p3 = ledger.getRecentChanges(prev, { limit: 2, beforeId: p2.nextBeforeId! });
+    expect(p3.changes).toHaveLength(1);
+    expect(p3.hasMore).toBe(false);
+    expect(p3.nextBeforeId).toBeNull();
+
+    // Team history cursor pagination
+    const th1 = ledger.getTeamHistory('alpha', { limit: 3 });
+    expect(th1.totalProblemChanges).toBe(5);
+    expect(th1.hasMore).toBe(true);
+    const th2 = ledger.getTeamHistory('alpha', { limit: 3, beforeId: th1.nextBeforeId! });
+    expect(th2.problemChanges).toHaveLength(2);
+    expect(th2.hasMore).toBe(false);
+
+    // SQLite history_points archival
+    const t0 = Date.parse('2026-12-08T00:00:00Z');
+    ledger.seedHistoryPoints([
+      { at: t0, cutoffs: { '1': 100 }, fullPassCount: 1, scoredCount: 2, submissionCount: 10, problems: {} },
+      { at: t0 + 3600_000, cutoffs: { '1': 110 }, fullPassCount: 1, scoredCount: 2, submissionCount: 20, problems: {} },
+    ]);
+    ledger.recordHistoryPoint({
+      at: t0 + 7200_000,
+      cutoffs: { '1': 120 },
+      fullPassCount: 1,
+      scoredCount: 2,
+      submissionCount: 30,
+      problems: {},
+    });
+    const archive = ledger.getMultiResHistoryPoints(t0 + 7200_000);
+    expect(archive.totalPoints).toBe(3);
+    expect(archive.points).toHaveLength(3);
+  });
 });

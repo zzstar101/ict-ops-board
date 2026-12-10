@@ -78,7 +78,7 @@ export async function fetchHistory(): Promise<HistoryPayload> {
 
 export async function fetchTeamHistory(
   teamKey: string,
-  opts?: { slug?: string; limit?: number },
+  opts?: { slug?: string; limit?: number; beforeId?: number },
 ): Promise<TeamHistoryPayload> {
   const empty: TeamHistoryPayload = {
     ok: true,
@@ -88,11 +88,15 @@ export async function fetchTeamHistory(
     peaks: [],
     totalChanges: [],
     problemChanges: [],
+    totalProblemChanges: 0,
+    hasMore: false,
+    nextBeforeId: null,
   };
   if (MODE === 'pages' && !API_BASE) return empty;
   const params = new URLSearchParams();
   if (opts?.slug) params.set('slug', opts.slug);
   if (opts?.limit) params.set('limit', String(opts.limit));
+  if (opts?.beforeId && opts.beforeId > 0) params.set('beforeId', String(opts.beforeId));
   const qs = params.toString();
   try {
     return await getJson<TeamHistoryPayload>(
@@ -111,15 +115,19 @@ export async function fetchRecentChanges(opts?: {
   signal?: string;
   hours?: number;
   limit?: number;
+  beforeId?: number;
 }): Promise<ChangesPayload> {
   const empty: ChangesPayload = {
     ok: true,
     pollIntervalSec: 150,
     trackedSince: null,
     totalRecorded: 0,
+    matchedCount: 0,
     peakTrackedCount: 0,
     changes: [],
     sandbagAlerts: [],
+    hasMore: false,
+    nextBeforeId: null,
   };
   if (MODE === 'pages' && !API_BASE) return empty;
   const params = new URLSearchParams();
@@ -128,6 +136,7 @@ export async function fetchRecentChanges(opts?: {
   if (opts?.signal) params.set('signal', opts.signal);
   if (opts?.hours) params.set('hours', String(opts.hours));
   if (opts?.limit) params.set('limit', String(opts.limit));
+  if (opts?.beforeId && opts.beforeId > 0) params.set('beforeId', String(opts.beforeId));
   const qs = params.toString();
   try {
     return await getJson<ChangesPayload>(

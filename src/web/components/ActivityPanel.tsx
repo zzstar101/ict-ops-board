@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { fmtInt, fmtScore, fmtTime, timeAgo } from '../../shared/format.ts';
 import { recentActivity, type LiveChange } from '../../shared/insights.ts';
@@ -70,17 +70,22 @@ export function ActivityPanel({
     staleTime: 30_000,
   });
 
-  const ledgerQuery = useQuery({
+  const ledgerQuery = useInfiniteQuery({
     queryKey: ['ict-changes', activeWin.hours, slug, sigFilter],
-    queryFn: () =>
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam }) =>
       fetchRecentChanges({
         slug,
         signal: sigFilter,
         hours: activeWin.hours,
-        limit: 120,
+        limit: 150,
+        beforeId: pageParam,
       }),
+    getNextPageParam: (lastPage) => (lastPage.hasMore && lastPage.nextBeforeId ? lastPage.nextBeforeId : undefined),
     staleTime: 25_000,
   });
+
+  const firstLedgerPage = ledgerQuery.data?.pages[0];
 
   useEffect(() => {
     clearUnreadAlerts();
@@ -92,19 +97,28 @@ export function ActivityPanel({
   }, [snap, windowMs, slug, onlyStarred, starSet, now, includeZero]);
 
   const trackedChanges = useMemo(() => {
-    let raw = ledgerQuery.data?.changes ?? [];
-    if (sigFilter === 'sandbag') raw = raw.filter((c) => c.score > 0 && c.status === 'Pass');
-    return onlyStarred ? raw.filter((c) => starSet.has(c.teamKey)) : raw;
-  }, [ledgerQuery.data?.changes, sigFilter, onlyStarred, starSet]);
+    const seen = new Set<number>();
+    const raw = [];
+    for (const page of ledgerQuery.data?.pages ?? []) {
+      for (const c of page.changes) {
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        if (sigFilter === 'sandbag' && !(c.score > 0 && c.status === 'Pass')) continue;
+        if (onlyStarred && !starSet.has(c.teamKey)) continue;
+        raw.push(c);
+      }
+    }
+    return raw;
+  }, [ledgerQuery.data?.pages, sigFilter, onlyStarred, starSet]);
 
   const sandbagAlerts = useMemo(() => {
-    let list = (ledgerQuery.data?.sandbagAlerts ?? []).filter(
+    let list = (firstLedgerPage?.sandbagAlerts ?? []).filter(
       (a) => a.currentScore > 0 && a.currentStatus === 'Pass',
     );
     if (slug) list = list.filter((a) => a.slug === slug);
     if (onlyStarred) list = list.filter((a) => starSet.has(a.teamKey));
     return list;
-  }, [ledgerQuery.data?.sandbagAlerts, slug, onlyStarred, starSet]);
+  }, [firstLedgerPage?.sandbagAlerts, slug, onlyStarred, starSet]);
 
   // 合并本次会话实时推送事件 + 服务端持久化历史异动（按指纹去重并受时间窗/算子/关注过滤）
   const mergedEvents = useMemo(() => {
@@ -246,12 +260,16 @@ export function ActivityPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold text-[var(--ink)]">
-              全量行为追踪流水（{fmtInt(trackedChanges.length)}）
+              全量行为追踪流水（已显示 {fmtInt(trackedChanges.length)}
+              {!onlyStarred && firstLedgerPage?.matchedCount != null && firstLedgerPage.matchedCount > trackedChanges.length
+                ? ` / 共 ${fmtInt(firstLedgerPage.matchedCount)}`
+                : ''}
+              ）
             </span>
             <span className="num text-[11px] text-[var(--ink-3)]">
-              每 {ledgerQuery.data?.pollIntervalSec ?? 150}s 无人巡检 / 30s 在线推流
-              {ledgerQuery.data?.trackedSince ? ` · 始于 ${fmtTime(ledgerQuery.data.trackedSince)}` : ''}
-              {ledgerQuery.data?.totalRecorded ? ` · 累计 ${fmtInt(ledgerQuery.data.totalRecorded)} 条` : ''}
+              每 {firstLedgerPage?.pollIntervalSec ?? 150}s 巡检
+              {firstLedgerPage?.trackedSince ? ` · 账本始于 ${fmtTime(firstLedgerPage.trackedSince)}` : ''}
+              {firstLedgerPage?.totalRecorded ? ` · 库藏 ${fmtInt(firstLedgerPage.totalRecorded)} 条` : ''}
             </span>
           </div>
           <div className="no-scrollbar flex w-full items-center gap-1 overflow-x-auto pb-0.5 sm:w-auto sm:flex-wrap sm:overflow-visible sm:pb-0">
@@ -340,6 +358,26 @@ export function ActivityPanel({
                 </div>
               );
             })}
+          </div>
+        )}
+        {trackedChanges.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--rule)] px-4 py-2.5 text-xs">
+            <span className="num text-[11px] text-[var(--ink-3)]">
+              当前最远翻至 {fmtTime(trackedChanges[trackedChanges.length - 1]!.detectedAt)}
+              {firstLedgerPage?.trackedSince ? `（账本始于 ${fmtTime(firstLedgerPage.trackedSince)}）` : ''}
+            </span>
+            {ledgerQuery.hasNextPage ? (
+              <button
+                type="button"
+                disabled={ledgerQuery.isFetchingNextPage}
+                onClick={() => void ledgerQuery.fetchNextPage()}
+                className="editorial-btn px-3 py-1 text-xs"
+              >
+                {ledgerQuery.isFetchingNextPage ? '加载更早记录中…' : '加载更早 150 条 ↓'}
+              </button>
+            ) : (
+              <span className="num text-[11px] text-[var(--ink-3)]">已加载该筛选窗口全部历史</span>
+            )}
           </div>
         )}
       </section>

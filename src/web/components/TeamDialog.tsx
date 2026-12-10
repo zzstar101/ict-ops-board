@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fmtInt, fmtRatio, fmtScore, fmtTime, fmtUs, timeAgo } from '../../shared/format.ts';
 import {
@@ -49,12 +49,37 @@ export function TeamDialog({
   const { keys: starKeys, isStarred, toggle } = useStars();
   const diag = useMemo(() => diagnoseTeam(snap, teamKey), [snap, teamKey]);
 
-  const historyQuery = useQuery({
-    queryKey: ['ict-team-history', teamKey],
-    queryFn: () => fetchTeamHistory(teamKey, { limit: 150 }),
+  const historyQuery = useInfiniteQuery({
+    queryKey: ['ict-team-history', teamKey, histSlug],
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam }) =>
+      fetchTeamHistory(teamKey, { slug: histSlug, limit: 120, beforeId: pageParam }),
+    getNextPageParam: (lastPage) => (lastPage.hasMore && lastPage.nextBeforeId ? lastPage.nextBeforeId : undefined),
     staleTime: 25_000,
     enabled: Boolean(teamKey),
   });
+
+  const mergedTeamHistory = useMemo(() => {
+    const pages = historyQuery.data?.pages;
+    if (!pages || !pages.length) return undefined;
+    const first = pages[0]!;
+    const seen = new Set<number>();
+    const problemChanges = [];
+    for (const p of pages) {
+      for (const c of p.problemChanges) {
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        problemChanges.push(c);
+      }
+    }
+    const last = pages[pages.length - 1]!;
+    return {
+      ...first,
+      problemChanges,
+      hasMore: last.hasMore,
+      nextBeforeId: last.nextBeforeId,
+    };
+  }, [historyQuery.data?.pages]);
 
   // 切换主队时重置沙盘模拟与筛选
   useEffect(() => {
@@ -271,7 +296,7 @@ export function TeamDialog({
               {(
                 [
                   ['diag', `${probCount} 题诊断`],
-                  ['hist', `历史轨迹${historyQuery.data?.problemChanges.length ? ` (${historyQuery.data.problemChanges.length})` : ''}`],
+                  ['hist', `历史轨迹${(mergedTeamHistory?.totalProblemChanges ?? mergedTeamHistory?.problemChanges.length) ? ` (${mergedTeamHistory?.totalProblemChanges ?? mergedTeamHistory?.problemChanges.length})` : ''}`],
                   ['sim', '提分沙盘'],
                   ['pk', '队伍 PK'],
                 ] as const
@@ -1288,8 +1313,11 @@ export function TeamDialog({
               <TeamHistoryTab
                 snap={snap}
                 total={total}
-                data={historyQuery.data}
+                data={mergedTeamHistory}
                 loading={historyQuery.isLoading}
+                hasMore={Boolean(historyQuery.hasNextPage)}
+                loadingMore={historyQuery.isFetchingNextPage}
+                onLoadMore={() => void historyQuery.fetchNextPage()}
                 histSlug={histSlug}
                 histSig={histSig}
                 onHistSlug={setHistSlug}
@@ -1312,6 +1340,9 @@ function TeamHistoryTab({
   total,
   data,
   loading,
+  hasMore,
+  loadingMore,
+  onLoadMore,
   histSlug,
   histSig,
   onHistSlug,
@@ -1322,6 +1353,9 @@ function TeamHistoryTab({
   total: NonNullable<ReturnType<typeof diagnoseTeam>['total']>;
   data: Awaited<ReturnType<typeof fetchTeamHistory>> | undefined;
   loading: boolean;
+  hasMore: boolean;
+  loadingMore: boolean;
+  onLoadMore: () => void;
   histSlug: string;
   histSig: '' | ChangeSignal;
   onHistSlug: (s: string) => void;
@@ -1390,7 +1424,9 @@ function TeamHistoryTab({
         </div>
         <div>
           <div className="text-[11px] text-[var(--ink-3)]">已捕捉真实变动</div>
-          <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">{fmtInt(rawChanges.length)} 条</div>
+          <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">
+            {fmtInt(data?.totalProblemChanges ?? rawChanges.length)} 条
+          </div>
           <div className="num text-[11px] text-[var(--ink-3)]">
             每 {data?.pollIntervalSec ?? 150}s 全量巡检
             {data?.trackedSince ? ` · 始于 ${fmtTime(data.trackedSince)}` : ''}
@@ -1576,6 +1612,21 @@ function TeamHistoryTab({
               </div>
             );
           })
+        )}
+        {rawChanges.length > 0 && (hasMore || (data?.totalProblemChanges ?? 0) > rawChanges.length) && (
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+            <span className="num text-[11px] text-[var(--ink-3)]">
+              已加载 {fmtInt(rawChanges.length)} / {fmtInt(data?.totalProblemChanges ?? rawChanges.length)} 条
+            </span>
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={onLoadMore}
+              className="editorial-btn px-3 py-1 text-xs"
+            >
+              {loadingMore ? '加载中…' : '加载更早记录 ↓'}
+            </button>
+          </div>
         )}
       </div>
     </div>

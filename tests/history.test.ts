@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   appendHistoryPoint,
   computeSnapshotDigest,
+  downsampleHistoryPoints,
   extractHistoryPoint,
   mergeHistoryEvents,
 } from '../src/shared/history.ts';
@@ -139,7 +140,7 @@ describe('snapshot digest & history persistence helpers', () => {
         prevRank: 2,
         score: 80,
         prevScore: 79,
-        detectedAt: now - 8 * 86_400_000,
+        detectedAt: now - 31 * 86_400_000,
       },
     ];
     const incoming: PersistedEvent[] = [
@@ -174,5 +175,57 @@ describe('snapshot digest & history persistence helpers', () => {
     const merged = mergeHistoryEvents(old, incoming, { now });
     expect(merged).toHaveLength(1);
     expect(merged[0]!.id).toBe('crown-1');
+  });
+
+  test('downsampleHistoryPoints keeps full 48h resolution while compacting older multi-week history', () => {
+    const snap = sampleSnap();
+    const now = Date.parse('2026-12-30T12:00:00Z');
+    const raw = [];
+    // 25 天 × 每天 24 个小时点 = 600 点
+    for (let h = 25 * 24; h >= 0; h--) {
+      raw.push(extractHistoryPoint(snap, now - h * 3_600_000));
+    }
+    const compact = downsampleHistoryPoints(raw, now);
+    expect(compact[0]!.at).toBe(raw[0]!.at);
+    expect(compact[compact.length - 1]!.at).toBe(raw[raw.length - 1]!.at);
+    // 近 48h 内应完整保留
+    const recentRaw = raw.filter((p) => now - p.at <= 48 * 3_600_000).length;
+    const recentCompact = compact.filter((p) => now - p.at <= 48 * 3_600_000).length;
+    expect(recentCompact).toBe(recentRaw);
+    // 总体显著压缩
+    expect(compact.length).toBeLessThan(raw.length * 0.5);
+  });
+
+  test('mergeHistoryEvents protects crown/tbest milestones from high-volume submit eviction', () => {
+    const now = Date.parse('2026-12-10T12:00:00Z');
+    const crown: PersistedEvent = {
+      id: 'old-crown',
+      kind: 'crown',
+      boardId: 'concatd',
+      boardTitle: 'ConcatD',
+      teamKey: 'a',
+      name: 'Alpha',
+      rank: 1,
+      prevRank: 2,
+      score: 90,
+      prevScore: 88,
+      detectedAt: now - 5 * 86_400_000,
+    };
+    const flood: PersistedEvent[] = Array.from({ length: 30 }, (_, i) => ({
+      id: `sub-${i}`,
+      kind: 'submit',
+      boardId: 'concatd',
+      boardTitle: 'ConcatD',
+      teamKey: `t-${i}`,
+      name: `Team ${i}`,
+      rank: i + 1,
+      prevRank: i + 2,
+      score: 80 + i * 0.1,
+      prevScore: 79,
+      detectedAt: now - i * 1000,
+    }));
+    const merged = mergeHistoryEvents([crown], flood, { maxEvents: 10, now });
+    expect(merged).toHaveLength(10);
+    expect(merged.some((e) => e.id === 'old-crown')).toBe(true);
   });
 });

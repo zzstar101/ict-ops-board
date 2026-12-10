@@ -8,6 +8,8 @@ import { useStars } from '../lib/stars.ts';
 import { SubmissionCadencePanel } from './SubmissionCadencePanel.tsx';
 import { cx } from './ui.tsx';
 
+type TrendRange = '24h' | '72h' | '7d' | 'all';
+
 export function DistributionPanel({
   snap,
   onOpenTeam,
@@ -17,6 +19,7 @@ export function DistributionPanel({
 }) {
   const { keys } = useStars();
   const [trendOp, setTrendOp] = useState(() => snap.problems[0]?.meta.slug ?? '');
+  const [trendRange, setTrendRange] = useState<TrendRange>('all');
   const rows = snap.total.rows;
   const probCount = snap.problems.length || 10;
   const bins = useMemo(() => scoreHistogram(rows, 18), [rows]);
@@ -26,9 +29,19 @@ export function DistributionPanel({
   const historyQuery = useQuery({
     queryKey: ['ict-history'],
     queryFn: fetchHistory,
-    staleTime: 60_000,
+    staleTime: 30_000,
   });
-  const historyPoints = historyQuery.data?.points ?? [];
+  const allHistoryPoints = historyQuery.data?.points ?? [];
+  const totalArchivePoints = historyQuery.data?.totalPoints ?? allHistoryPoints.length;
+
+  const historyPoints = useMemo(() => {
+    if (trendRange === 'all' || !allHistoryPoints.length) return allHistoryPoints;
+    const latestAt = allHistoryPoints[allHistoryPoints.length - 1]!.at;
+    const hours = trendRange === '24h' ? 24 : trendRange === '72h' ? 72 : 168;
+    const cutoff = latestAt - hours * 3_600_000;
+    const sliced = allHistoryPoints.filter((p) => p.at >= cutoff);
+    return sliced.length >= 2 ? sliced : allHistoryPoints;
+  }, [allHistoryPoints, trendRange]);
 
   const passDist = useMemo(() => {
     const counts = Array.from({ length: probCount + 1 }, (_, k) => ({
@@ -95,41 +108,81 @@ export function DistributionPanel({
       <SubmissionCadencePanel snap={snap} />
 
       {/* Historical Cutoff & tbest Convergence Trends */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section className="editorial-panel p-4">
-          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-[var(--ink)]">分数线历史走势</h3>
-              <p className="mt-0.5 text-[11px] text-[var(--ink-3)]">追踪 Top 1 / Top 10 / Top 50 / Top 100 卷涨节奏</p>
-            </div>
-            <span className="num text-[11px] text-[var(--ink-3)]">
-              {historyPoints.length > 0 ? `${historyPoints.length} 个采样点` : '采样积累中'}
-            </span>
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="num text-xs text-[var(--ink-2)]">
+            历史趋势归档：
+            {allHistoryPoints.length > 0 ? (
+              <>
+                <strong className="text-[var(--ink)]">{fmtInt(totalArchivePoints)}</strong> 个原始点
+                {allHistoryPoints.length >= 2 && (
+                  <span className="ml-1.5 text-[var(--ink-3)]">
+                    （始于 {fmtTime(allHistoryPoints[0]!.at)} · 全赛季 SQLite 持久化留存）
+                  </span>
+                )}
+              </>
+            ) : (
+              '采样积累中'
+            )}
           </div>
-          <CutoffTrendChart points={historyPoints} />
-        </section>
+          <div className="flex items-center gap-1">
+            {(
+              [
+                ['24h', '近 24h'],
+                ['72h', '近 72h'],
+                ['7d', '近 7d'],
+                ['all', '全部'],
+              ] as const
+            ).map(([id, lbl]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={trendRange === id}
+                onClick={() => setTrendRange(id)}
+                className="editorial-btn px-2 py-0.5 text-[11px]"
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        </div>
 
-        <section className="editorial-panel p-4">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-[var(--ink)]">公开用例 tbest 收敛走势</h3>
-              <p className="mt-0.5 text-[11px] text-[var(--ink-3)]">观察 5 个公开用例最优耗时（μs）是否逼近硬件极限</p>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <section className="editorial-panel p-3 sm:p-4">
+            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[var(--ink)]">分数线历史走势</h3>
+                <p className="mt-0.5 text-[11px] text-[var(--ink-3)]">追踪 Top 1 / Top 10 / Top 50 / Top 100 卷涨节奏</p>
+              </div>
+              <span className="num text-[11px] text-[var(--ink-3)]">
+                {historyPoints.length > 0 ? `展示 ${historyPoints.length} 点` : '采样积累中'}
+              </span>
             </div>
-            <select
-              value={activeOpSlug}
-              onChange={(e) => setTrendOp(e.target.value)}
-              className="editorial-input py-1 text-xs"
-              aria-label="选择算子查看 tbest 历史曲线"
-            >
-              {snap.problems.map((p) => (
-                <option key={p.meta.slug} value={p.meta.slug}>
-                  {p.meta.title} (×{p.meta.difficulty})
-                </option>
-              ))}
-            </select>
-          </div>
-          <TbestTrendChart points={historyPoints} slug={activeOpSlug} />
-        </section>
+            <CutoffTrendChart points={historyPoints} />
+          </section>
+
+          <section className="editorial-panel p-3 sm:p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[var(--ink)]">公开用例 tbest 收敛走势</h3>
+                <p className="mt-0.5 text-[11px] text-[var(--ink-3)]">观察 5 个公开用例最优耗时（μs）是否逼近硬件极限</p>
+              </div>
+              <select
+                value={activeOpSlug}
+                onChange={(e) => setTrendOp(e.target.value)}
+                className="editorial-input py-1 text-xs"
+                aria-label="选择算子查看 tbest 历史曲线"
+              >
+                {snap.problems.map((p) => (
+                  <option key={p.meta.slug} value={p.meta.slug}>
+                    {p.meta.title} (×{p.meta.difficulty})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <TbestTrendChart points={historyPoints} slug={activeOpSlug} />
+          </section>
+        </div>
       </div>
 
       {/* Histogram + Pass Count Distribution */}

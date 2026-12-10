@@ -108,7 +108,10 @@ export class BoardHub extends DurableObject<Env> {
         ctx.storage.sql.exec(sql, ...params).toArray() as unknown as T[],
     };
     this.ledger = new ChangeLedger(sqlDriver, IDLE_POLL_INTERVAL_MS / 1000);
-    if (this.points.length) this.ledger.seedSubmissionTicks(this.points);
+    if (this.points.length) {
+      this.ledger.seedSubmissionTicks(this.points);
+      this.ledger.seedHistoryPoints(this.points);
+    }
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -140,18 +143,25 @@ export class BoardHub extends DurableObject<Env> {
     return { armed: nextAlarm != null, nextAlarm, lastCheckedAt: this.checkedAt };
   }
 
-  /** RPC：读取持久化的历史分数线 / tbest 趋势、全站异动事件与 24h 提交频率画像 */
+  /** RPC：读取持久化的历史分数线 / tbest 趋势（多分辨率全赛季归档）、全站异动事件与 24h 提交频率画像 */
   async history(): Promise<HistoryPayload> {
+    const now = Date.now();
+    const archive = this.ledger.getMultiResHistoryPoints(now);
+    const points = archive.points.length ? archive.points : this.points;
     return {
       ok: true,
-      points: this.points,
+      points,
+      totalPoints: archive.totalPoints || points.length,
       events: this.events,
-      cadence: this.ledger.getSubmissionCadence(this.points, this.lastSnap, Date.now()),
+      cadence: this.ledger.getSubmissionCadence(points, this.lastSnap, now),
     };
   }
 
   /** RPC：读取单支队伍的全量变动历史、行为标签与历史峰值 */
-  async teamHistory(teamKey: string, opts?: { slug?: string; limit?: number }): Promise<TeamHistoryPayload> {
+  async teamHistory(
+    teamKey: string,
+    opts?: { slug?: string; limit?: number; beforeId?: number },
+  ): Promise<TeamHistoryPayload> {
     return this.ledger.getTeamHistory(teamKey, opts);
   }
 
@@ -162,6 +172,7 @@ export class BoardHub extends DurableObject<Env> {
     signal?: string;
     limit?: number;
     sinceMs?: number;
+    beforeId?: number;
   }): Promise<ChangesPayload> {
     const snap = this.lastSnap ?? (this.gz ? await gunzipJson<Snapshot>(this.gz).catch(() => null) : null);
     return this.ledger.getRecentChanges(snap, opts);
@@ -178,7 +189,7 @@ export class BoardHub extends DurableObject<Env> {
       lastSnapshotAt: this.at || null,
       lastRefreshMs: this.lastRefreshMs,
       nextAlarmAt: nextAlarmAt ?? null,
-      historyPointCount: this.points.length,
+      historyPointCount: Math.max(this.points.length, this.ledger.getHistoryPointCount()),
       dbSizeBytes: this.ctx.storage.sql.databaseSize,
       ...summary,
     };
@@ -214,6 +225,7 @@ export class BoardHub extends DurableObject<Env> {
     if (nextPoints !== this.points) {
       this.points = nextPoints;
       kv.put('history', this.points);
+      this.ledger.recordHistoryPoint(nextPoint);
     }
 
     // 首次升级或空账本时，先初始化当前峰值基线（仅一次）

@@ -6,6 +6,7 @@
 //   3. 自动打标行为意图（sandbag / probe / restore / hidden_gain / visible_spike / crown / pb / new / submit）；
 //   4. 记录每轮总榜提交数增量（subs_delta），即便队伍在巡检间隔内快速试探并切回，也能捕捉提交爆发。
 import { computeSubmissionCadence } from '../shared/cadence.ts';
+import { downsampleHistoryPoints } from '../shared/history.ts';
 import { visibleEfficiencyOf } from '../shared/insights.ts';
 import type {
   ChangeSignal,
@@ -29,8 +30,8 @@ export interface SqlDriver {
   query<T extends Record<string, unknown>>(sql: string, ...params: SqlParam[]): T[];
 }
 
-const MAX_PROBLEM_CHANGES = 120_000;
-const MAX_TOTAL_CHANGES = 60_000;
+const MAX_PROBLEM_CHANGES = 250_000;
+const MAX_TOTAL_CHANGES = 150_000;
 const TICK_MIN_INTERVAL_MS = 120_000;
 const TICK_RETENTION_MS = 14 * 86_400_000;
 
@@ -366,6 +367,7 @@ export class ChangeLedger {
   private writesSincePrune = 0;
   private lastTickAt = 0;
   private ticksSincePrune = 0;
+  private historyCache: { at: number; totalPoints: number; points: HistoryPoint[] } | null = null;
 
   constructor(
     private db: SqlDriver,
@@ -461,6 +463,13 @@ export class ChangeLedger {
     `);
     const lastTick = this.db.query<{ m: number | null }>('SELECT MAX(at) AS m FROM submission_ticks')[0];
     this.lastTickAt = lastTick?.m != null && Number.isFinite(Number(lastTick.m)) ? Number(lastTick.m) : 0;
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS history_points (
+        at INTEGER PRIMARY KEY,
+        payload TEXT NOT NULL
+      )
+    `);
 
     const row = this.db.query<{ v: string }>('SELECT v FROM ledger_meta WHERE k = ?', 'tracked_since')[0];
     if (row) {
@@ -761,29 +770,52 @@ export class ChangeLedger {
       .slice(0, limit);
   }
 
-  getTeamHistory(teamKey: string, { slug = '', limit = 120 } = {}): TeamHistoryPayload {
+  getTeamHistory(teamKey: string, { slug = '', limit = 120, beforeId = 0 } = {}): TeamHistoryPayload {
     const cleanLimit = Math.max(1, Math.min(300, Math.floor(limit)));
-    const probRows = slug
-      ? this.db.query<ProblemChangeRowDb>(
-          `SELECT * FROM problem_changes WHERE team_key = ? AND slug = ? ORDER BY detected_at DESC, id DESC LIMIT ?`,
-          teamKey,
-          slug,
-          cleanLimit,
-        )
-      : this.db.query<ProblemChangeRowDb>(
-          `SELECT * FROM problem_changes WHERE team_key = ? ORDER BY detected_at DESC, id DESC LIMIT ?`,
-          teamKey,
-          cleanLimit,
-        );
-    const totalRows = this.db.query<TotalChangeRowDb>(
-      `SELECT * FROM team_total_changes WHERE team_key = ? ORDER BY detected_at DESC, id DESC LIMIT ?`,
-      teamKey,
-      cleanLimit,
+    const cleanBefore = Number.isFinite(beforeId) && beforeId > 0 ? Math.floor(beforeId) : 0;
+
+    const baseWhere = ['team_key = ?'];
+    const baseParams: SqlParam[] = [teamKey];
+    if (slug) {
+      baseWhere.push('slug = ?');
+      baseParams.push(slug);
+    }
+    const pageWhere = [...baseWhere];
+    const pageParams: SqlParam[] = [...baseParams];
+    if (cleanBefore > 0) {
+      pageWhere.push('id < ?');
+      pageParams.push(cleanBefore);
+    }
+
+    const probRows = this.db.query<ProblemChangeRowDb>(
+      `SELECT * FROM problem_changes WHERE ${pageWhere.join(' AND ')} ORDER BY id DESC LIMIT ?`,
+      ...pageParams,
+      cleanLimit + 1,
     );
-    const peakRows = this.db.query<PeakRowDb>(
-      `SELECT * FROM team_problem_peaks WHERE team_key = ? ORDER BY difficulty DESC, slug ASC`,
-      teamKey,
+    const hasMore = probRows.length > cleanLimit;
+    const page = hasMore ? probRows.slice(0, cleanLimit) : probRows;
+    const nextBeforeId = hasMore && page.length > 0 ? Number(page[page.length - 1]!.id) : null;
+
+    const totalProblemChanges = Number(
+      this.db.query<{ c: number }>(`SELECT COUNT(*) AS c FROM problem_changes WHERE ${baseWhere.join(' AND ')}`, ...baseParams)[0]
+        ?.c ?? 0,
     );
+
+    const totalRows =
+      cleanBefore > 0
+        ? []
+        : this.db.query<TotalChangeRowDb>(
+            `SELECT * FROM team_total_changes WHERE team_key = ? ORDER BY detected_at DESC, id DESC LIMIT ?`,
+            teamKey,
+            cleanLimit,
+          );
+    const peakRows =
+      cleanBefore > 0
+        ? []
+        : this.db.query<PeakRowDb>(
+            `SELECT * FROM team_problem_peaks WHERE team_key = ? ORDER BY difficulty DESC, slug ASC`,
+            teamKey,
+          );
     return {
       ok: true,
       teamKey,
@@ -791,50 +823,115 @@ export class ChangeLedger {
       trackedSince: this.trackedSince,
       peaks: peakRows.map(mapPeak),
       totalChanges: totalRows.map(mapTotalChange),
-      problemChanges: probRows.map(mapProblemChange),
+      problemChanges: page.map(mapProblemChange),
+      totalProblemChanges,
+      hasMore,
+      nextBeforeId,
     };
   }
 
   getRecentChanges(
     snap: Snapshot | null,
-    { slug = '', teamKey = '', signal = '', limit = 120, sinceMs = 0 } = {},
+    { slug = '', teamKey = '', signal = '', limit = 120, sinceMs = 0, beforeId = 0 } = {},
   ): ChangesPayload {
     const cleanLimit = Math.max(1, Math.min(300, Math.floor(limit)));
-    const where: string[] = [];
-    const params: SqlParam[] = [];
+    const cleanBefore = Number.isFinite(beforeId) && beforeId > 0 ? Math.floor(beforeId) : 0;
+    const baseWhere: string[] = [];
+    const baseParams: SqlParam[] = [];
     if (slug) {
-      where.push('slug = ?');
-      params.push(slug);
+      baseWhere.push('slug = ?');
+      baseParams.push(slug);
     }
     if (teamKey) {
-      where.push('team_key = ?');
-      params.push(teamKey);
+      baseWhere.push('team_key = ?');
+      baseParams.push(teamKey);
     }
     if (signal && VALID_SIGNALS.has(signal as ChangeSignal)) {
-      where.push('signal = ?');
-      params.push(signal);
+      baseWhere.push('signal = ?');
+      baseParams.push(signal);
     }
     if (sinceMs > 0) {
-      where.push('detected_at >= ?');
-      params.push(sinceMs);
+      baseWhere.push('detected_at >= ?');
+      baseParams.push(sinceMs);
     }
-    const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const pageWhere = [...baseWhere];
+    const pageParams: SqlParam[] = [...baseParams];
+    if (cleanBefore > 0) {
+      pageWhere.push('id < ?');
+      pageParams.push(cleanBefore);
+    }
+
+    const baseClause = baseWhere.length ? `WHERE ${baseWhere.join(' AND ')}` : '';
+    const pageClause = pageWhere.length ? `WHERE ${pageWhere.join(' AND ')}` : '';
+
     const rows = this.db.query<ProblemChangeRowDb>(
-      `SELECT * FROM problem_changes ${clause} ORDER BY detected_at DESC, id DESC LIMIT ?`,
-      ...params,
-      cleanLimit,
+      `SELECT * FROM problem_changes ${pageClause} ORDER BY id DESC LIMIT ?`,
+      ...pageParams,
+      cleanLimit + 1,
     );
+    const hasMore = rows.length > cleanLimit;
+    const page = hasMore ? rows.slice(0, cleanLimit) : rows;
+    const nextBeforeId = hasMore && page.length > 0 ? Number(page[page.length - 1]!.id) : null;
+
     const cnt = this.db.query<{ c: number }>('SELECT COUNT(*) AS c FROM problem_changes')[0]?.c ?? 0;
-    const sandbagAlerts = snap ? this.computeSandbagAlerts(snap) : [];
+    const matched = baseWhere.length
+      ? Number(this.db.query<{ c: number }>(`SELECT COUNT(*) AS c FROM problem_changes ${baseClause}`, ...baseParams)[0]?.c ?? 0)
+      : Number(cnt);
+    const sandbagAlerts = snap && cleanBefore === 0 ? this.computeSandbagAlerts(snap) : [];
     return {
       ok: true,
       pollIntervalSec: this.pollIntervalSec,
       trackedSince: this.trackedSince,
       totalRecorded: Number(cnt),
+      matchedCount: matched,
       peakTrackedCount: this.peakCache.size,
-      changes: rows.map(mapProblemChange),
+      changes: page.map(mapProblemChange),
       sandbagAlerts,
+      hasMore,
+      nextBeforeId,
     };
+  }
+
+  /** 将既有 KV 历史点导入 SQLite 永久归档表（保证 360 点滚动后不丢全赛季历史） */
+  seedHistoryPoints(points: readonly HistoryPoint[]): number {
+    let added = 0;
+    for (const p of points) {
+      if (!Number.isFinite(p.at) || p.at <= 0) continue;
+      this.db.exec('INSERT OR IGNORE INTO history_points (at, payload) VALUES (?, ?)', Math.round(p.at), JSON.stringify(p));
+      added += 1;
+    }
+    if (added > 0) this.historyCache = null;
+    return added;
+  }
+
+  /** 持久化单个历史采样点至 SQLite（全赛季无上限留存） */
+  recordHistoryPoint(point: HistoryPoint): void {
+    if (!Number.isFinite(point.at) || point.at <= 0) return;
+    this.db.exec('INSERT OR REPLACE INTO history_points (at, payload) VALUES (?, ?)', Math.round(point.at), JSON.stringify(point));
+    this.historyCache = null;
+  }
+
+  getHistoryPointCount(): number {
+    return Number(this.db.query<{ c: number }>('SELECT COUNT(*) AS c FROM history_points')[0]?.c ?? 0);
+  }
+
+  /** 读取全赛季归档并按多分辨率抽稀返回（带内存缓存，避免重复扫表） */
+  getMultiResHistoryPoints(now = Date.now()): { totalPoints: number; points: HistoryPoint[] } {
+    if (this.historyCache && now - this.historyCache.at < 300_000) {
+      return { totalPoints: this.historyCache.totalPoints, points: this.historyCache.points };
+    }
+    const rows = this.db.query<{ payload: string }>('SELECT payload FROM history_points ORDER BY at ASC');
+    const parsed: HistoryPoint[] = [];
+    for (const r of rows) {
+      try {
+        parsed.push(JSON.parse(r.payload) as HistoryPoint);
+      } catch {
+        /* ignore malformed row */
+      }
+    }
+    const points = downsampleHistoryPoints(parsed, now);
+    this.historyCache = { at: now, totalPoints: parsed.length, points };
+    return { totalPoints: parsed.length, points };
   }
 
   /** 把既有 HistoryPoint 历史采样导入 submission_ticks（避免 KV 360 点滚动淘汰后丢失 24h 频谱基线） */
