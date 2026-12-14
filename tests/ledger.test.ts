@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 import { ChangeLedger, type SqlDriver } from '../src/server/ledger.ts';
-import { enrichTotalWithProblems, rankProblemRows, rankTotalRows } from '../src/server/upstream.ts';
+import { compactSnapshotForWire, enrichTotalWithProblems, rankProblemRows, rankTotalRows } from '../src/server/upstream.ts';
 import type { ProblemRow, Snapshot, TotalRow } from '../src/shared/types.ts';
 
 function memorySqlDriver(): SqlDriver {
@@ -274,5 +274,221 @@ describe('ChangeLedger tactical tracking (sandbag, probe, restore, peaks)', () =
     const archive = ledger.getMultiResHistoryPoints(t0 + 7200_000);
     expect(archive.totalPoints).toBe(3);
     expect(archive.points).toHaveLength(3);
+  });
+
+  test('prevents false sandbag/submit storms on Batch 2 testcase expansion (10->20), tracks daily quota, and archives Batch 1', () => {
+    const ledger = new ChangeLedger(memorySqlDriver(), 150);
+
+    // Helper to build a Batch 2 visible_only snapshot with N visible testcases
+    const makeBatch2Snap = (opts: {
+      visCount: number;
+      alphaScore: number;
+      betaScore: number;
+      alphaAt: string;
+      betaAt: string;
+      alphaSubs: number;
+      betaSubs: number;
+      wave2RatioAlpha?: number;
+    }): Snapshot => {
+      const vis = Array.from({ length: opts.visCount }, (_, i) => ({
+        id: `b2tc${i + 1}`,
+        index: i + 1,
+        caseId: i + 1,
+        tbest: 10,
+      }));
+      const rows = rankProblemRows([
+        {
+          rank: 0,
+          teamKey: 'alpha',
+          displayId: 1,
+          name: 'Alpha',
+          submitter: 'devA',
+          score: opts.alphaScore,
+          submittedAt: opts.alphaAt,
+          testcases: vis.map((_, i) => {
+            const ratio = i >= 10 ? (opts.wave2RatioAlpha ?? 1.8) : 1.05;
+            return { time: Math.round(10 * ratio * 100) / 100, ratio };
+          }),
+        },
+        {
+          rank: 0,
+          teamKey: 'beta',
+          displayId: 2,
+          name: 'Beta',
+          submitter: 'devB',
+          score: opts.betaScore,
+          submittedAt: opts.betaAt,
+          testcases: vis.map(() => ({ time: 11, ratio: 1.1 })),
+        },
+      ]);
+      const pb = {
+        meta: {
+          id: 'p2',
+          slug: 'batch2op',
+          title: 'Batch2Op',
+          difficulty: 3,
+          batch: 'second' as const,
+          scoringScope: 'visible_only' as const,
+          cannVersion: '9.1.0',
+          totalTestcases: 50,
+          visibleTestcases: vis,
+          attemptCount: 50,
+          passCount: 40,
+          wrongCount: 2,
+          failCount: 0,
+          submissionCount: 200,
+          sourceUrl: 'https://cannjudge.cn/public/ictcompetition/batch2op',
+        },
+        rows,
+        reportedTotal: 2,
+        truncated: false,
+        error: null,
+        stale: false,
+        fetchedAt: Date.parse(opts.alphaAt),
+      };
+      const rawTotal: TotalRow[] = rankTotalRows([
+        {
+          rank: 0,
+          teamKey: 'alpha',
+          teamId: 'alpha',
+          teamObjectId: 'alpha',
+          displayId: 1,
+          name: 'Alpha',
+          score: opts.alphaScore * 3 + (rows[0]!.teamKey === 'alpha' ? 30 : 0),
+          weightedScore: 0,
+          leaderBonus: 0,
+          leaderCount: 0,
+          passCount: 1,
+          attemptCount: 1,
+          submissionCount: opts.alphaSubs,
+          latestSubmitAt: null,
+          problems: {},
+        },
+        {
+          rank: 0,
+          teamKey: 'beta',
+          teamId: 'beta',
+          teamObjectId: 'beta',
+          displayId: 2,
+          name: 'Beta',
+          score: opts.betaScore * 3 + (rows[0]!.teamKey === 'beta' ? 30 : 0),
+          weightedScore: 0,
+          leaderBonus: 0,
+          leaderCount: 0,
+          passCount: 1,
+          attemptCount: 1,
+          submissionCount: opts.betaSubs,
+          latestSubmitAt: null,
+          problems: {},
+        },
+      ]);
+      return {
+        contest: {
+          id: 'cid',
+          slug: 'ictcompetition',
+          title: 'ICT Test',
+          desc: '',
+          startTime: '2026-11-01T16:00:00.000Z',
+          endTime: '2027-03-04T10:00:00.000Z',
+          organizationMode: 'huawei_team',
+          scoringRule: 'difficulty_weighted',
+          dailyLimit: 100,
+          visibleTestcaseCount: opts.visCount,
+          participantCount: 100,
+          submissionCount: 1000,
+          problemCount: 1,
+          sourceUrl: 'https://cannjudge.cn/public/ictcompetition',
+        },
+        generatedAt: opts.alphaAt,
+        total: {
+          rows: enrichTotalWithProblems(rawTotal, [pb]),
+          reportedTotal: 2,
+          error: null,
+          stale: false,
+          fetchedAt: Date.parse(opts.alphaAt),
+        },
+        problems: [pb],
+      };
+    };
+
+    // Wave 1 (10 cases): Alpha peaks at 95, Beta at 90
+    const w1 = makeBatch2Snap({
+      visCount: 10,
+      alphaScore: 95,
+      betaScore: 90,
+      alphaAt: '2027-01-15T00:30:00.000Z', // 08:30 Beijing
+      betaAt: '2027-01-15T00:10:00.000Z',
+      alphaSubs: 100,
+      betaSubs: 80,
+    });
+    const tW1 = Date.parse('2027-01-15T08:30:00+08:00');
+    ledger.enrichSnapshotDailySubs(w1, tW1);
+    expect(w1.total.rows.find((r) => r.teamKey === 'alpha')!.todaySubs).toBe(0);
+    ledger.syncPeaks(w1, tW1);
+
+    // Wave 2 releases (+10 cases -> 20 cases at 09:00 Beijing):
+    // Beta has NOT submitted (betaAt unchanged) yet drops 90 -> 82;
+    // Alpha submits to adapt and drops 95 -> 74 (wave 2 slow).
+    const w2 = makeBatch2Snap({
+      visCount: 20,
+      alphaScore: 74,
+      betaScore: 82,
+      alphaAt: '2027-01-15T01:05:00.000Z', // 09:05 Beijing (new submission!)
+      betaAt: '2027-01-15T00:10:00.000Z', // unchanged
+      alphaSubs: 112,
+      betaSubs: 80,
+      wave2RatioAlpha: 1.9,
+    });
+    const tW2 = Date.parse('2027-01-15T09:05:00+08:00');
+    ledger.enrichSnapshotDailySubs(w2, tW2, w1);
+    expect(w2.total.rows.find((r) => r.teamKey === 'alpha')!.todaySubs).toBe(12);
+    expect(w2.total.rows.find((r) => r.teamKey === 'beta')!.todaySubs).toBe(0);
+
+    const diffW2 = ledger.recordDiff(w1, w2, tW2);
+    // Alpha submitted (case_drop) + Beta won crown; Beta's passive drop must NOT spam fake submit
+    expect(diffW2.problemChanges).toBe(2);
+    const alphaRec = ledger.getTeamHistory('alpha').problemChanges[0]!;
+    expect(alphaRec.signal).toBe('case_drop'); // NOT sandbag!
+    expect(alphaRec.estHid).toBeNull(); // visible_only never fakes est_hid!
+
+    // Peak table rolled over to visible_count=20 -> zero false sandbag alerts!
+    const afterRelease = ledger.getRecentChanges(w2);
+    expect(afterRelease.sandbagAlerts).toHaveLength(0);
+    expect(ledger.getTeamHistory('alpha').peaks[0]!.peakVisibleCount).toBe(20);
+    expect(ledger.getTeamHistory('alpha').peaks[0]!.peakScore).toBe(74);
+
+    // Next day (2027-01-16 00:05 Beijing): daily baseline rolls over cleanly using prevSnap
+    // Simulate DO hibernation: prev snapshot comes back compacted (casesDeferred=true, testcases=[])!
+    const w2Compacted = compactSnapshotForWire(w2, 10);
+    expect(w2Compacted.problems[0]!.casesDeferred).toBe(true);
+    const nextDay = makeBatch2Snap({
+      visCount: 20,
+      alphaScore: 81,
+      betaScore: 82,
+      alphaAt: '2027-01-15T16:05:00.000Z', // 2027-01-16 00:05 Beijing
+      betaAt: '2027-01-15T00:10:00.000Z', // Beta unchanged!
+      alphaSubs: 115,
+      betaSubs: 80,
+      wave2RatioAlpha: 1.2, // wave 2 improved sharply -> case_adapt!
+    });
+    const tNextDay = Date.parse('2027-01-16T00:05:00+08:00');
+    ledger.enrichSnapshotDailySubs(nextDay, tNextDay, w2Compacted);
+    expect(nextDay.total.rows.find((r) => r.teamKey === 'alpha')!.todaySubs).toBe(3); // 115 - 112
+    const wakeDiff = ledger.recordDiff(w2Compacted, nextDay, tNextDay);
+    // Only Alpha changed — Beta must NOT be logged as a fake change even after compacted hibernation!
+    expect(wakeDiff.problemChanges).toBe(1);
+    expect(ledger.getTeamHistory('alpha').problemChanges[0]!.signal).toBe('case_adapt');
+
+    // Batch 1 auto-archival: does NOT trigger before 2026-12-28 23:59:59, triggers once after
+    const b1Snap = makeSnap({ alphaScore: 91, alphaAt: '2026-12-28T15:50:00.000Z', alphaSubs: 40 });
+    expect(ledger.maybeArchiveBatch1(b1Snap, Date.parse('2026-12-28T23:50:00+08:00'))).toBe(false);
+    expect(ledger.getBatchArchive('batch1')).toBeNull();
+    expect(ledger.maybeArchiveBatch1(b1Snap, Date.parse('2026-12-29T00:01:00+08:00'))).toBe(true);
+    expect(ledger.maybeArchiveBatch1(b1Snap, Date.parse('2026-12-29T00:05:00+08:00'))).toBe(false); // idempotent
+    const archived = ledger.getBatchArchive('batch1');
+    expect(archived).not.toBeNull();
+    expect(archived!.meta.topTeamName).toBe('Alpha');
+    expect(archived!.problems).toHaveLength(1);
+    expect(archived!.rows[0]!.rank).toBe(1);
   });
 });

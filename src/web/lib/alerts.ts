@@ -52,7 +52,7 @@ export function clearUnreadAlerts() {
 export function notifyWatchChanges(changes: LiveChange[], starredKeys: Set<string>) {
   if (!alertConfigStore.get().enabled || !changes.length) return;
   const matched = changes.filter(
-    (c) => c.kind === 'crown' || c.kind === 'tbest' || (c.teamKey && starredKeys.has(c.teamKey)),
+    (c) => c.kind === 'release' || c.kind === 'crown' || c.kind === 'tbest' || (c.teamKey && starredKeys.has(c.teamKey)),
   );
   if (!matched.length) return;
 
@@ -61,11 +61,13 @@ export function notifyWatchChanges(changes: LiveChange[], starredKeys: Set<strin
   if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.visibilityState === 'hidden') {
     const first = matched[0]!;
     const title =
-      first.kind === 'tbest'
-        ? `⚡ ${first.name}`
-        : first.kind === 'crown'
-          ? `👑 ${first.boardTitle} 榜首易主：${first.name}`
-          : `★ 关注队伍异动：${first.name}`;
+      first.kind === 'release'
+        ? `📦 ${first.name}`
+        : first.kind === 'tbest'
+          ? `⚡ ${first.name}`
+          : first.kind === 'crown'
+            ? `👑 ${first.boardTitle} 榜首易主：${first.name}`
+            : `★ 关注队伍异动：${first.name}`;
     const body =
       matched.length > 1
         ? `${first.detail || `${first.boardTitle} #${first.rank} · ${first.score.toFixed(2)} 分`}（共 ${matched.length} 条变动）`

@@ -1,5 +1,5 @@
 // 榜单 → CSV（UTF-8 BOM + RFC 4180 CRLF + Excel 公式注入防护；服务端与前端降级模式共用）
-import { visibleEfficiencyOf } from './insights.ts';
+import { problemScoringScope, visibleEfficiencyOf } from './insights.ts';
 import type { ProblemBoard, ProblemRow, TotalRow } from './types.ts';
 
 const esc = (v: unknown) => {
@@ -70,9 +70,10 @@ export function problemRowsToCsv(board: ProblemBoard, rows: ProblemRow[] = board
     ...tcHeaders,
     'teamId',
   ];
+  const scoringScope = problemScoringScope(board.meta);
   const lines = [head.map(esc).join(',')];
   for (const r of rows) {
-    const eff = visibleEfficiencyOf(r, board.meta.totalTestcases);
+    const eff = visibleEfficiencyOf(r, board.meta.totalTestcases, scoringScope);
     const tcCells = board.meta.visibleTestcases.flatMap((_, i) => {
       const m = r.testcases[i];
       return [m?.time ?? '', m?.ratio ?? ''];

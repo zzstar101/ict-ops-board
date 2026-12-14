@@ -8,7 +8,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { createApi, isForce } from '../server/app.ts';
 import { ChangeLedger, type SqlDriver } from '../server/ledger.ts';
-import { configure, errMsg, getConfig, getSnapshot } from '../server/upstream.ts';
+import { compactSnapshotForWire, configure, errMsg, getConfig, getSnapshot, INLINE_MAX_VISIBLE_CASES } from '../server/upstream.ts';
 import type { HitContext } from '../server/visits.ts';
 import { VisitStats, type KV } from '../server/visits.ts';
 import {
@@ -19,6 +19,7 @@ import {
 } from '../shared/history.ts';
 import { diffSnapshots } from '../shared/insights.ts';
 import type {
+  BatchArchivePayload,
   ChangesPayload,
   HistoryPayload,
   HistoryPoint,
@@ -26,6 +27,7 @@ import type {
   OnlineInfo,
   OpsHealthStats,
   PersistedEvent,
+  ProblemBoard,
   Snapshot,
   StatsSummary,
   StreamHeartbeat,
@@ -77,6 +79,7 @@ export class BoardHub extends DurableObject<Env> {
   private lastPush: number | null = null;
   private lastRefreshMs: number | null = null;
   private lastSnap: Snapshot | null = null;
+  private fullProblems = new Map<string, ProblemBoard>();
   private points: HistoryPoint[] = [];
   private events: PersistedEvent[] = [];
   private ledger: ChangeLedger;
@@ -108,6 +111,14 @@ export class BoardHub extends DurableObject<Env> {
         ctx.storage.sql.exec(sql, ...params).toArray() as unknown as T[],
     };
     this.ledger = new ChangeLedger(sqlDriver, IDLE_POLL_INTERVAL_MS / 1000);
+    // 多用例完整单题榜缓存表（当主快照裁剪 >10 用例明细时，/api/board/:slug 从这里零上游开销返回全量明细）
+    ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS problem_board_cache (
+        slug TEXT PRIMARY KEY,
+        at INTEGER NOT NULL,
+        gz BLOB NOT NULL
+      )
+    `);
     if (this.points.length) {
       this.ledger.seedSubmissionTicks(this.points);
       this.ledger.seedHistoryPoints(this.points);
@@ -155,6 +166,30 @@ export class BoardHub extends DurableObject<Env> {
       events: this.events,
       cadence: this.ledger.getSubmissionCadence(points, this.lastSnap, now),
     };
+  }
+
+  /** RPC：读取未裁剪的完整单题榜（供 /api/board/:id 与 CSV 导出在多用例延迟模式下使用） */
+  async problemBoard(slug: string): Promise<ProblemBoard | null> {
+    const clean = slug.trim().toLowerCase();
+    const mem = this.fullProblems.get(clean);
+    if (mem) return mem;
+    const row = this.ctx.storage.sql
+      .exec('SELECT gz FROM problem_board_cache WHERE slug = ?', clean)
+      .toArray()[0] as { gz?: ArrayBuffer | Uint8Array } | undefined;
+    if (!row?.gz) return null;
+    try {
+      const buf = row.gz instanceof Uint8Array ? row.gz.buffer.slice(row.gz.byteOffset, row.gz.byteOffset + row.gz.byteLength) : row.gz;
+      const pb = await gunzipJson<ProblemBoard>(buf as ArrayBuffer);
+      this.fullProblems.set(clean, pb);
+      return pb;
+    } catch {
+      return null;
+    }
+  }
+
+  /** RPC：读取批次封榜归档（例如 batch1） */
+  async batchArchive(batchId: string): Promise<BatchArchivePayload | null> {
+    return this.ledger.getBatchArchive(batchId);
   }
 
   /** RPC：读取单支队伍的全量变动历史、行为标签与历史峰值 */
@@ -218,6 +253,11 @@ export class BoardHub extends DurableObject<Env> {
     const nextDigest = computeSnapshotDigest(snap);
     const kv = this.ctx.storage.kv;
 
+    // 同步今日提交基线（给总榜注入 todaySubs）与自动封存 12-28 第一批终榜
+    const prevForBaseline = this.lastSnap;
+    this.ledger.enrichSnapshotDailySubs(snap, now, prevForBaseline);
+    this.ledger.maybeArchiveBatch1(snap, now);
+
     // 定期追加轻量全局历史点与 2 分钟提交频率心跳
     this.ledger.recordSubmissionTick(snap.contest.submissionCount, now);
     const nextPoint = extractHistoryPoint(snap, now);
@@ -233,7 +273,14 @@ export class BoardHub extends DurableObject<Env> {
       this.ledger.syncPeaks(snap, now);
     }
 
-    // 内容无实质变动：免 685KB DO 写入、免 685KB WS 广播，仅发轻量心跳帧
+    // 始终保留多用例完整单题榜于内存（方便 /api/board/:slug 即时返回）
+    for (const pb of snap.problems) {
+      if (pb.meta.visibleTestcases.length > INLINE_MAX_VISIBLE_CASES) {
+        this.fullProblems.set(pb.meta.slug, pb);
+      }
+    }
+
+    // 内容无实质变动：免 DO 写入、免 WS 大包广播，仅发轻量心跳帧
     if (this.gz && this.digest && nextDigest === this.digest) {
       this.checkedAt = now;
       this.lastPush = now;
@@ -268,7 +315,20 @@ export class BoardHub extends DurableObject<Env> {
       this.ledger.syncPeaks(snap, now);
     }
 
-    const payload = sockets.length > 0 ? { ...snap, push: { intervalMs: PUSH_INTERVAL_MS, clients: sockets.length } } : snap;
+    // 若存在公开用例 >10 的第二批题目，将完整单题榜单独压缩落 SQLite，再对全局广播快照瘦身以严控 KV/WS 体积
+    for (const pb of snap.problems) {
+      if (pb.meta.visibleTestcases.length > INLINE_MAX_VISIBLE_CASES) {
+        const pbGz = await gzip(JSON.stringify(pb));
+        this.ctx.storage.sql.exec(
+          'INSERT OR REPLACE INTO problem_board_cache (slug, at, gz) VALUES (?, ?, ?)',
+          pb.meta.slug,
+          now,
+          new Uint8Array(pbGz),
+        );
+      }
+    }
+    const wireSnap = compactSnapshotForWire(snap, INLINE_MAX_VISIBLE_CASES);
+    const payload = sockets.length > 0 ? { ...wireSnap, push: { intervalMs: PUSH_INTERVAL_MS, clients: sockets.length } } : wireSnap;
     const gz = await gzip(JSON.stringify(payload));
     const at = Date.parse(snap.generatedAt) || now;
     this.gz = gz;
@@ -453,6 +513,8 @@ const api = createApi<HonoEnv>({
   pushIntervalMs: PUSH_INTERVAL_MS,
   snapshot: (c, force) => readGlobalSnapshot(c.env, c.executionCtx, force),
   snapshotGzip: (c, force) => readGlobalGzip(c.env, c.executionCtx, force),
+  problemBoard: (c, slug) => hubOf(c.env).problemBoard(slug),
+  batchArchive: (c, batchId) => hubOf(c.env).batchArchive(batchId),
   history: (c) => hubOf(c.env).history(),
   teamHistory: (c, teamKey, opts) => hubOf(c.env).teamHistory(teamKey, opts),
   recentChanges: async (c, opts) => {
@@ -470,6 +532,7 @@ const api = createApi<HonoEnv>({
   opsStats: (c) => hubOf(c.env).opsStats(),
   mcpSource: (c) => ({
     getSnapshot: async () => (await readGlobalSnapshot(c.env, c.executionCtx, false)).snap,
+    getProblemBoard: (slug) => hubOf(c.env).problemBoard(slug),
     getHistory: () => hubOf(c.env).history(),
     getTeamHistory: (teamKey, opts) => hubOf(c.env).teamHistory(teamKey, opts),
     getRecentChanges: (opts) => hubOf(c.env).recentChanges(opts),
@@ -506,6 +569,7 @@ app.use('*', async (c, next) => {
 app.get('/api/stream', (c) => hubOf(c.env).fetch(c.req.raw));
 app.get('/api/snapshot', edgeCache());
 app.get('/api/board/:id', edgeCache());
+app.get('/api/archive/:batchId', edgeCache(300, 3600));
 app.get('/api/history', edgeCache());
 app.get('/api/changes', edgeCache(15, 60));
 app.route('/', api);

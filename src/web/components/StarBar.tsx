@@ -1,9 +1,10 @@
 import { useMemo } from 'react';
 import { fmtInt, fmtScore } from '../../shared/format.ts';
 import { nextTierForRow } from '../../shared/insights.ts';
+import { dailyTeamQuotaForTime } from '../../shared/schedule.ts';
 import type { Snapshot } from '../../shared/types.ts';
 import { useStars } from '../lib/stars.ts';
-import { CrownPill } from './ui.tsx';
+import { CrownPill, cx } from './ui.tsx';
 
 export function StarBar({
   snap,
@@ -25,6 +26,7 @@ export function StarBar({
 
   if (!starredRows.length) return null;
   const topScore = snap.total.rows[0]?.score ?? 0;
+  const quota = dailyTeamQuotaForTime();
 
   return (
     <section className="editorial-panel px-4 py-3">
@@ -74,6 +76,22 @@ export function StarBar({
                 </div>
                 <div className="num mt-0.5 text-[11px] text-[var(--ink-3)]">
                   通过 {r.passCount}/{snap.problems.length} · 提交 {fmtInt(r.submissionCount)}
+                  {r.todaySubs != null && (
+                    <span
+                      className={cx(
+                        'ml-1',
+                        quota.sharedTeamCap && r.todaySubs >= 90
+                          ? 'font-semibold text-[var(--signal)]'
+                          : quota.sharedTeamCap && r.todaySubs >= 75
+                            ? 'font-medium text-[var(--gold)]'
+                            : 'text-[var(--ink-2)]',
+                      )}
+                      title={`北京时间今日已提交 ${r.todaySubs} 次（${quota.label}）`}
+                    >
+                      · 今日 {r.todaySubs}
+                      {quota.sharedTeamCap ? `/${quota.quota}` : ''}
+                    </span>
+                  )}
                   {tier ? ` · 距 #${tier.targetRank} 差 ${fmtScore(tier.gap)}` : r.rank === 1 ? ' · 当前领跑全场' : ''}
                   {r.rank > 1 && gapTop > 0 && tier?.targetRank !== 1 ? ` · 距榜首 ${fmtScore(gapTop)}` : ''}
                 </div>

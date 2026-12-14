@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { fmtInt, fmtPct, fmtScore } from '../../shared/format.ts';
 import { nearSweepTeams, operatorBattles, problemSpreadStats } from '../../shared/insights.ts';
 import type { Snapshot } from '../../shared/types.ts';
-import { CrownPill, DifficultyBadge, RankMark } from './ui.tsx';
+import { BatchBadge, CrownPill, DifficultyBadge, RankMark } from './ui.tsx';
 
 export function AnalysisPanel({
   snap,
@@ -33,8 +33,8 @@ export function AnalysisPanel({
           <div>
             <h2 className="text-sm font-semibold text-[var(--ink)]">{probCount} 题榜首争夺与权重总览</h2>
             <p className="mt-0.5 text-xs text-[var(--ink-2)]">
-              每道算子当前第 1 名独享 <span className="num text-[var(--ink)]">+10 × 难度系数</span> 榜首奖励；因 50 用例各自按全场最优{' '}
-              <span className="num">tbest</span> 计分，「距满分余量 (100−#1)」越大说明各 shape 最优越分散、综合泛化提升空间越大。
+              每道算子当前第 1 名独享 <span className="num text-[var(--ink)]">+10 × 难度系数</span> 榜首奖励；因各计分用例按全场最优{' '}
+              <span className="num">tbest</span> 动态计分，「距满分余量 (100−#1)」越大说明各 shape 最优越分散、综合泛化提升空间越大。
             </p>
           </div>
           <span className="num text-xs text-[var(--ink-3)]">点击算子名看用例耗时</span>
@@ -53,6 +53,15 @@ export function AnalysisPanel({
                     {b.title}
                   </button>
                   <DifficultyBadge difficulty={b.difficulty} compact />
+                  {b.batch === 'second' && <BatchBadge batch="second" />}
+                  {b.maxOutlierRatio != null && b.maxOutlierRatio >= 3 && (
+                    <span
+                      className="num rounded border border-[var(--gold-border)] bg-[var(--gold-soft)] px-1 py-0.5 text-[9.5px] font-medium text-[var(--gold)]"
+                      title={`Case ${b.outlierCaseIndex} 最快耗时仅为次快的 1/${b.maxOutlierRatio.toFixed(1)}（存在极端离群 tbest，若后续复核变动将触发该题分数回弹）`}
+                    >
+                      离群 C{b.outlierCaseIndex} {b.maxOutlierRatio.toFixed(1)}×
+                    </span>
+                  )}
                 </div>
                 <span className="num shrink-0 text-[11px] text-[var(--ink-3)]">
                   T10 <strong className="text-[var(--ink-2)]">{fmtScore(b.top10Cutoff)}</strong> · 过 {fmtPct(b.passCount, b.attemptCount)}
@@ -133,13 +142,31 @@ export function AnalysisPanel({
               {battles.map((b) => (
                 <tr key={b.slug} className="border-b border-[var(--rule)] last:border-b-0 hover:bg-[var(--surface-hover)]">
                   <td className="py-2.5 pl-4 pr-2">
-                    <button
-                      type="button"
-                      onClick={() => onPickProblem(b.slug)}
-                      className="cursor-pointer font-semibold text-[var(--ink)] hover:text-[var(--signal)] hover:underline"
-                    >
-                      {b.title}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onPickProblem(b.slug)}
+                        className="cursor-pointer font-semibold text-[var(--ink)] hover:text-[var(--signal)] hover:underline"
+                      >
+                        {b.title}
+                      </button>
+                      {b.batch === 'second' && (
+                        <>
+                          <BatchBadge batch="second" />
+                          <span className="num text-[10px] text-[var(--ink-3)]">
+                            {b.visibleCount}/{b.totalTestcases}点
+                          </span>
+                        </>
+                      )}
+                      {b.maxOutlierRatio != null && b.maxOutlierRatio >= 3 && (
+                        <span
+                          className="num rounded border border-[var(--gold-border)] bg-[var(--gold-soft)] px-1 py-0.5 text-[10px] font-medium text-[var(--gold)]"
+                          title={`Case ${b.outlierCaseIndex} 最快耗时远低于次快（${b.maxOutlierRatio.toFixed(1)}× 断层），属客观离群 tbest；若后续核查作废将触发全题分数回弹`}
+                        >
+                          离群 C{b.outlierCaseIndex} {b.maxOutlierRatio.toFixed(1)}×
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="py-2.5 px-2">
                     <DifficultyBadge difficulty={b.difficulty} />

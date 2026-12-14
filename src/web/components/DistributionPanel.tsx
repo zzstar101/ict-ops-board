@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { fmtInt, fmtPct, fmtScore, fmtTime, fmtUs } from '../../shared/format.ts';
 import { computeCutoffs, scoreHistogram, TIER_RANKS } from '../../shared/insights.ts';
+import { SCHEDULE_TIMELINE_MARKERS } from '../../shared/schedule.ts';
 import type { HistoryPoint, Snapshot } from '../../shared/types.ts';
 import { fetchHistory } from '../lib/api.ts';
 import { useStars } from '../lib/stars.ts';
@@ -165,7 +166,7 @@ export function DistributionPanel({
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-[var(--ink)]">公开用例 tbest 收敛走势</h3>
-                <p className="mt-0.5 text-[11px] text-[var(--ink-3)]">观察 5 个公开用例最优耗时（μs）是否逼近硬件极限</p>
+                <p className="mt-0.5 text-[11px] text-[var(--ink-3)]">观察各公开用例最优耗时（μs）是否逼近硬件极限</p>
               </div>
               <select
                 value={activeOpSlug}
@@ -285,6 +286,7 @@ function MultiLineSvg({ points, lines }: { points: HistoryPoint[]; lines: Series
 
   const toX = (t: number) => px + ((t - tMin) / spanT) * (W - px * 2);
   const toY = (v: number) => H - py - ((v - minY) / spanY) * (H - py * 2);
+  const visibleMarkers = SCHEDULE_TIMELINE_MARKERS.filter((m) => m.at > tMin && m.at < tMax);
 
   return (
     <div>
@@ -292,6 +294,19 @@ function MultiLineSvg({ points, lines }: { points: HistoryPoint[]; lines: Series
         {[0, 0.5, 1].map((f) => {
           const y = py + f * (H - py * 2);
           return <line key={f} x1={px} x2={W - px} y1={y} y2={y} stroke="var(--rule)" strokeWidth="1" strokeDasharray="2 3" />;
+        })}
+        {visibleMarkers.map((m) => {
+          const x = toX(m.at);
+          const col = m.tone === 'signal' ? 'var(--signal)' : m.tone === 'gold' ? 'var(--gold)' : 'var(--ink-3)';
+          return (
+            <g key={`${m.at}-${m.shortLabel}`}>
+              <title>{m.label}</title>
+              <line x1={x} x2={x} y1={py} y2={H - py} stroke={col} strokeWidth="1" strokeDasharray="3 2" opacity="0.65" />
+              <text x={Math.min(W - 36, Math.max(px + 2, x + 3))} y={py + 9} fontSize="8.5" fill={col} opacity="0.9">
+                {m.shortLabel}
+              </text>
+            </g>
+          );
         })}
         {lines.map((line) => {
           const segs: string[] = [];
@@ -353,15 +368,116 @@ function CutoffTrendChart({ points }: { points: HistoryPoint[] }) {
   return <MultiLineSvg points={points} lines={lines} />;
 }
 
-const CASE_COLORS = ['var(--signal)', 'var(--ink)', 'var(--gold)', 'var(--pass)', 'var(--ink-3)'];
+const CASE_COLORS = [
+  'var(--signal)',
+  'var(--ink)',
+  'var(--gold)',
+  'var(--pass)',
+  'var(--ink-3)',
+  '#2563eb',
+  '#9333ea',
+  '#0891b2',
+  '#d97706',
+  '#db2777',
+];
+
+function geoMean(vals: number[]): number | null {
+  if (!vals.length) return null;
+  let logSum = 0;
+  for (const v of vals) logSum += Math.log(v);
+  return Math.exp(logSum / vals.length);
+}
 
 function TbestTrendChart({ points, slug }: { points: HistoryPoint[]; slug: string }) {
+  const [waveMode, setWaveMode] = useState<'summary' | number>('summary');
   const caseCount = Math.max(0, ...points.map((p) => p.problems[slug]?.tbest.length ?? 0));
-  const lines: SeriesLine[] = Array.from({ length: Math.min(5, caseCount) }, (_, i) => ({
-    label: `C${i + 1}`,
-    color: CASE_COLORS[i] ?? 'var(--ink-2)',
-    values: points.map((p) => p.problems[slug]?.tbest[i] ?? null),
-    format: (v) => fmtUs(v),
-  }));
-  return <MultiLineSvg points={points} lines={lines} />;
+  const totalWaves = Math.ceil(caseCount / 10);
+
+  if (caseCount <= 5) {
+    const lines: SeriesLine[] = Array.from({ length: caseCount }, (_, i) => ({
+      label: `C${i + 1}`,
+      color: CASE_COLORS[i] ?? 'var(--ink-2)',
+      values: points.map((p) => p.problems[slug]?.tbest[i] ?? null),
+      format: (v) => fmtUs(v),
+    }));
+    return <MultiLineSvg points={points} lines={lines} />;
+  }
+
+  const effectiveMode = typeof waveMode === 'number' && waveMode > totalWaves ? 'summary' : waveMode;
+  let lines: SeriesLine[];
+  if (effectiveMode === 'summary') {
+    lines = [
+      {
+        label: '全公开几何均值',
+        color: 'var(--signal)',
+        values: points.map((p) => {
+          const arr = (p.problems[slug]?.tbest ?? []).filter((v): v is number => v != null && v > 0);
+          return geoMean(arr);
+        }),
+        format: (v) => fmtUs(v),
+      },
+      {
+        label: '中位 tbest',
+        color: 'var(--ink)',
+        values: points.map((p) => {
+          const arr = (p.problems[slug]?.tbest ?? []).filter((v): v is number => v != null && v > 0).sort((a, b) => a - b);
+          return arr.length ? arr[Math.floor(arr.length / 2)]! : null;
+        }),
+        format: (v) => fmtUs(v),
+      },
+      {
+        label: '最慢用例 tbest',
+        color: 'var(--gold)',
+        values: points.map((p) => {
+          const arr = (p.problems[slug]?.tbest ?? []).filter((v): v is number => v != null && v > 0);
+          return arr.length ? Math.max(...arr) : null;
+        }),
+        format: (v) => fmtUs(v),
+      },
+    ];
+  } else {
+    const start = (effectiveMode - 1) * 10;
+    const end = Math.min(caseCount, start + 10);
+    lines = Array.from({ length: end - start }, (_, k) => {
+      const idx = start + k;
+      return {
+        label: `C${idx + 1}`,
+        color: CASE_COLORS[k % CASE_COLORS.length]!,
+        values: points.map((p) => p.problems[slug]?.tbest[idx] ?? null),
+        format: (v) => fmtUs(v),
+      };
+    });
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5">
+        <button
+          type="button"
+          aria-pressed={effectiveMode === 'summary'}
+          onClick={() => setWaveMode('summary')}
+          className="editorial-btn shrink-0 px-2 py-0.5 text-[10.5px]"
+        >
+          全公开均值 ({caseCount})
+        </button>
+        {Array.from({ length: totalWaves }, (_, i) => {
+          const w = i + 1;
+          const s = i * 10 + 1;
+          const e = Math.min(caseCount, w * 10);
+          return (
+            <button
+              key={w}
+              type="button"
+              aria-pressed={effectiveMode === w}
+              onClick={() => setWaveMode(w)}
+              className="editorial-btn num shrink-0 px-2 py-0.5 text-[10.5px]"
+            >
+              C{s}–{e}
+            </button>
+          );
+        })}
+      </div>
+      <MultiLineSvg points={points} lines={lines} />
+    </div>
+  );
 }

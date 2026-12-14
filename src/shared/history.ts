@@ -32,7 +32,7 @@ export function computeSnapshotDigest(snap: Snapshot): string {
   }
   for (const pb of snap.problems) {
     const tbestStr = pb.meta.visibleTestcases.map((v) => (v.tbest != null ? v.tbest.toFixed(4) : '')).join(',');
-    feed(`p:${pb.meta.slug}|${pb.meta.submissionCount}|${pb.meta.passCount}|${pb.rows.length}|${tbestStr}`);
+    feed(`p:${pb.meta.slug}|${pb.meta.submissionCount}|${pb.meta.passCount}|${pb.rows.length}|v${pb.meta.visibleTestcases.length}|${tbestStr}`);
     for (const r of pb.rows) {
       feed(`${r.teamKey}|${r.rank}|${r.score}|${r.submittedAt ?? ''}|${r.status ?? ''}`);
     }
@@ -83,6 +83,7 @@ function hasSignificantShift(prev: HistoryPoint, next: HistoryPoint): boolean {
   for (const [slug, np] of Object.entries(next.problems)) {
     const op = prev.problems[slug];
     if (!op) return true;
+    if (np.tbest.length !== op.tbest.length) return true;
     for (let i = 0; i < np.tbest.length; i++) {
       const nt = np.tbest[i];
       const ot = op.tbest[i];
@@ -143,14 +144,14 @@ export function downsampleHistoryPoints(points: readonly HistoryPoint[], now = D
   return out;
 }
 
-/** 合并并截断持久化事件流（优先长期保护 crown / tbest 里程碑，避免被高频 Top30 提交挤出） */
+/** 合并并截断持久化事件流（优先长期保护 release / crown / tbest 里程碑，避免被高频 Top30 提交挤出） */
 export function mergeHistoryEvents(
   existing: PersistedEvent[],
   incoming: PersistedEvent[],
   { maxEvents = 400, maxAgeMs = 30 * 86_400_000, now = Date.now() } = {},
 ): PersistedEvent[] {
   const important = incoming.filter(
-    (e) => e.kind === 'crown' || e.kind === 'tbest' || (e.kind === 'submit' && e.rank <= 30),
+    (e) => e.kind === 'release' || e.kind === 'crown' || e.kind === 'tbest' || (e.kind === 'submit' && e.rank <= 30),
   );
   const pool = important.length ? [...important, ...existing] : existing;
 
@@ -164,7 +165,7 @@ export function mergeHistoryEvents(
     const dedupeKey = `${evt.kind}:${evt.boardId}:${evt.teamKey}:${Math.round(evt.score * 100)}:${evt.detail ?? ''}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
-    if (evt.kind === 'crown' || evt.kind === 'tbest') {
+    if (evt.kind === 'release' || evt.kind === 'crown' || evt.kind === 'tbest') {
       if (milestones.length < milestoneCap) milestones.push(evt);
     } else if (submits.length < maxEvents) {
       submits.push(evt);

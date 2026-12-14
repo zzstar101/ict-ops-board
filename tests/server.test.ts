@@ -249,6 +249,25 @@ describe('HTTP API, CSV & MCP integration', () => {
       pushIntervalMs: 30_000,
       snapshot: async () => ({ snap, via: 'fixture' }),
       snapshotGzip: async () => ({ gz: gzBytes, via: 'fixture-gz' }),
+      batchArchive: async (_c, batchId) =>
+        batchId === 'batch1'
+          ? {
+              ok: true as const,
+              meta: {
+                batchId: 'batch1' as const,
+                label: '第一批算子赛终榜归档（2026-12-28 截榜）',
+                archivedAt: Date.parse('2026-12-29T00:00:00+08:00'),
+                snapshotGeneratedAt: snap.generatedAt,
+                teamCount: 2,
+                problemCount: 1,
+                topTeamName: '=bakubaku',
+                topScore: 288.84,
+                cutoffs: { '1': 288.84 },
+              },
+              problems: [{ slug: 'concatd', title: 'ConcatD', difficulty: 3, leaderName: '=bakubaku', leaderScore: 86.28 }],
+              rows: [],
+            }
+          : null,
       history: async () => historyFixture,
       teamHistory: async () => teamHistoryFixture,
       recentChanges: async () => changesFixture,
@@ -298,6 +317,13 @@ describe('HTTP API, CSV & MCP integration', () => {
     expect(changesBody.ok).toBe(true);
     expect(changesBody.changes).toHaveLength(1);
 
+    const archiveRes = await api.request('/api/archive/batch1');
+    expect(archiveRes.status).toBe(200);
+    const archiveBody = (await archiveRes.json()) as any;
+    expect(archiveBody.ok).toBe(true);
+    expect(archiveBody.meta.batchId).toBe('batch1');
+    expect((await api.request('/api/archive/unknown')).status).toBe(404);
+
     // Stats unauthorized returns 404
     const unauth = await api.request('/api/stats');
     expect(unauth.status).toBe(404);
@@ -339,6 +365,10 @@ describe('HTTP API, CSV & MCP integration', () => {
       const listedData = listed.structuredContent as any;
       expect(listedData.ok).toBe(true);
       expect(listedData.boards).toHaveLength(2);
+      expect(listedData.schedule.phase).toBe('batch1');
+      expect(listedData.schedule.batch2Releases).toHaveLength(5);
+      expect(listedData.boards[1].batch).toBe('first');
+      expect(listedData.boards[1].scoringScope).toBe('all_50');
 
       const teamDiag = await client.callTool({ name: 'ict_get_team', arguments: { team: '4871' } });
       const teamData = teamDiag.structuredContent as any;

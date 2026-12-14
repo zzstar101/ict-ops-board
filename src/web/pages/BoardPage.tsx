@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { detectSandbagSuspects } from '../../shared/insights.ts';
 import { ActivityPanel } from '../components/ActivityPanel.tsx';
 import { AnalysisPanel } from '../components/AnalysisPanel.tsx';
@@ -9,6 +9,7 @@ import { Footer } from '../components/Footer.tsx';
 import { Header } from '../components/Header.tsx';
 import { HeroStrip } from '../components/HeroStrip.tsx';
 import { ProblemBoardView } from '../components/ProblemBoardView.tsx';
+import { RulesDialog } from '../components/RulesDialog.tsx';
 import { SandbagWarningBanner } from '../components/SandbagWarningBanner.tsx';
 import { StarBar } from '../components/StarBar.tsx';
 import { TeamDialog } from '../components/TeamDialog.tsx';
@@ -31,6 +32,7 @@ export function BoardPage() {
   const navigate = useNavigate({ from: '/' });
   const { data, error } = useLive();
   const unread = unreadAlertStore.use();
+  const [rulesOpen, setRulesOpen] = useState(false);
   const snap = data?.snap;
 
   const changesSummaryQuery = useQuery({
@@ -161,7 +163,10 @@ export function BoardPage() {
   return (
     <div className="flex min-h-dvh flex-col">
       <title>{pageTitle}</title>
-      <Header onOpenActivity={() => setSearch({ tab: 'activity' }, false)} />
+      <Header
+        onOpenActivity={() => setSearch({ tab: 'activity' }, false)}
+        onOpenRules={() => setRulesOpen(true)}
+      />
 
       {!snap ? (
         <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-8 sm:px-6">
@@ -178,7 +183,12 @@ export function BoardPage() {
         </main>
       ) : (
         <>
-          <HeroStrip snap={snap} onOpenTeam={openTeam} onOpenCadence={openCadence} />
+          <HeroStrip
+            snap={snap}
+            onOpenTeam={openTeam}
+            onOpenCadence={openCadence}
+            onOpenRules={() => setRulesOpen(true)}
+          />
 
           {/* Swiss Underline Navigation Bar (sticky below header on mobile/desktop) */}
           <div className="sticky top-13 z-20 border-b border-[var(--rule)] bg-[var(--surface)]/95 backdrop-blur-md">
@@ -284,10 +294,11 @@ export function BoardPage() {
               onPickProblem={pickProblem}
             />
           )}
+          {rulesOpen && <RulesDialog onClose={() => setRulesOpen(false)} />}
         </>
       )}
 
-      <Footer />
+      <Footer onOpenRules={() => setRulesOpen(true)} />
     </div>
   );
 }

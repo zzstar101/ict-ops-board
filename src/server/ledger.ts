@@ -6,15 +6,21 @@
 //   3. 自动打标行为意图（sandbag / probe / restore / hidden_gain / visible_spike / crown / pb / new / submit）；
 //   4. 记录每轮总榜提交数增量（subs_delta），即便队伍在巡检间隔内快速试探并切回，也能捕捉提交爆发。
 import { computeSubmissionCadence } from '../shared/cadence.ts';
+import { TZ_OFFSET_MS } from '../shared/format.ts';
 import { downsampleHistoryPoints } from '../shared/history.ts';
-import { visibleEfficiencyOf } from '../shared/insights.ts';
+import { computeCutoffs, problemBatchOf, problemScoringScope, visibleEfficiencyOf } from '../shared/insights.ts';
+import { BATCH1_END_MS, dailyTeamQuotaForTime } from '../shared/schedule.ts';
 import type {
+  BatchArchiveMeta,
+  BatchArchivePayload,
+  BatchArchiveTeam,
   ChangeSignal,
   ChangesPayload,
   HistoryPoint,
   ProblemChangeRecord,
   ProblemRow,
   SandbagAlert,
+  ScoringScope,
   Snapshot,
   SubmissionCadence,
   SubmissionTick,
@@ -42,10 +48,15 @@ const VALID_SIGNALS = new Set<ChangeSignal>([
   'restore',
   'hidden_gain',
   'visible_spike',
+  'case_drop',
+  'case_adapt',
   'pb',
   'new',
   'submit',
 ]);
+
+const bjDayOf = (ms: number) => new Date(ms + TZ_OFFSET_MS).toISOString().slice(0, 10);
+const bjDayStartMs = (ymd: string) => Date.parse(`${ymd}T00:00:00+08:00`);
 
 interface ProblemChangeRowDb extends Record<string, unknown> {
   id: number;
@@ -87,6 +98,7 @@ interface PeakRowDb extends Record<string, unknown> {
   peak_submitted_at: string | null;
   peak_submitter: string;
   peak_cases_json: string | null;
+  visible_count?: number;
 }
 
 interface TotalChangeRowDb extends Record<string, unknown> {
@@ -177,6 +189,7 @@ function mapPeak(r: PeakRowDb): TeamProblemPeak {
     peakSubmittedAt: r.peak_submitted_at == null ? null : String(r.peak_submitted_at),
     peakSubmitter: String(r.peak_submitter || ''),
     peakCasesUs: parseCasesJson(r.peak_cases_json),
+    peakVisibleCount: r.visible_count != null ? Number(r.visible_count) : undefined,
   };
 }
 
@@ -208,7 +221,7 @@ function shortSt(st: string): string {
   return st;
 }
 
-/** 根据前后状态、得分、est_hid、公开均分与历史峰值推断客观可解释的行为意图标签 */
+/** 根据前后状态、得分、est_hid / 分批均分、公开均分与同代历史峰值推断客观可解释的行为意图标签 */
 export function classifySubmissionSignal(input: {
   isNew: boolean;
   wonCrown: boolean;
@@ -221,6 +234,13 @@ export function classifySubmissionSignal(input: {
   prevEstHid: number | null;
   estHid: number | null;
   prevPeakScore: number | null;
+  prevPeakVisibleCount?: number | null;
+  visibleCount?: number;
+  prevVisibleCount?: number;
+  releasedNewCases?: boolean;
+  scoringScope?: ScoringScope;
+  prevBatchEffs?: (number | null)[];
+  batchEffs?: (number | null)[];
   subsDelta: number;
 }): { signal: ChangeSignal; note: string } {
   const {
@@ -235,6 +255,13 @@ export function classifySubmissionSignal(input: {
     prevEstHid,
     estHid,
     prevPeakScore,
+    prevPeakVisibleCount,
+    visibleCount,
+    prevVisibleCount,
+    releasedNewCases = false,
+    scoringScope = 'all_50',
+    prevBatchEffs,
+    batchEffs,
     subsDelta,
   } = input;
 
@@ -244,6 +271,8 @@ export function classifySubmissionSignal(input: {
   const visDelta =
     visibleEff != null && prevVisibleEff != null ? Math.round((visibleEff - prevVisibleEff) * 10) / 10 : null;
   const hidDelta = estHid != null && prevEstHid != null ? Math.round((estHid - prevEstHid) * 100) / 100 : null;
+  const samePeakGen =
+    prevPeakVisibleCount == null || visibleCount == null || prevPeakVisibleCount === visibleCount;
 
   if (wonCrown) {
     return {
@@ -262,8 +291,30 @@ export function classifySubmissionSignal(input: {
     };
   }
 
-  // 1) 明确观测到高分后仍为 Pass（得分 > 0）却主动大幅降分（排除 CE/WA/RE/TLE 报错提交）
-  if (!isFailed && prevScore != null && prevScore >= 30 && scoreDelta != null && scoreDelta <= -8) {
+  // 0) 恰逢第二批新测试点公开扩容：严禁把正常分母扩容导致的降分误判为藏分
+  if (releasedNewCases) {
+    const spanTag =
+      prevVisibleCount != null && visibleCount != null ? `公开用例 ${prevVisibleCount}→${visibleCount}` : '新批次放点';
+    if (isFailed) {
+      return {
+        signal: 'case_drop',
+        note: `${spanTag}，提交后变为 ${shortSt(status)}（新测试点未通过）`,
+      };
+    }
+    if (scoreDelta != null && scoreDelta <= -3) {
+      return {
+        signal: 'case_drop',
+        note: `${spanTag}，得分 ${prevScore!.toFixed(2)} → ${score.toFixed(2)}（${scoreDelta.toFixed(2)}，新测试点拉低均分）`,
+      };
+    }
+    return {
+      signal: 'case_adapt',
+      note: `${spanTag}，重交适配后 ${prevScore != null ? `${prevScore.toFixed(2)} → ` : ''}${score.toFixed(2)}`,
+    };
+  }
+
+  // 1) 同代公开用例下，明确观测到高分后仍为 Pass（得分 > 0）却主动大幅降分（排除 CE/WA/RE/TLE 报错提交与放点跨代）
+  if (samePeakGen && !isFailed && prevScore != null && prevScore >= 30 && scoreDelta != null && scoreDelta <= -8) {
     return {
       signal: 'sandbag',
       note: `${prevScore.toFixed(2)} → ${score.toFixed(2)}（Pass 主动降分 ${scoreDelta.toFixed(2)}，疑藏后手）`,
@@ -290,8 +341,11 @@ export function classifySubmissionSignal(input: {
     };
   }
 
-  // 3) 从失败/低分大幅恢复高分（亮牌）
-  if ((wasFailed && score >= 40) || (scoreDelta != null && scoreDelta >= 12 && prevPeakScore != null && prevScore != null && prevScore < prevPeakScore - 8)) {
+  // 3) 从失败/低分大幅恢复高分（亮牌；仅同代峰值对比）
+  if (
+    (wasFailed && score >= 40) ||
+    (samePeakGen && scoreDelta != null && scoreDelta >= 12 && prevPeakScore != null && prevScore != null && prevScore < prevPeakScore - 8)
+  ) {
     return {
       signal: 'restore',
       note: wasFailed
@@ -300,8 +354,37 @@ export function classifySubmissionSignal(input: {
     };
   }
 
-  // 4) 公开几乎没变但 est_hid 大幅波动 → 典型隐藏用例探测/分支调优
-  if (visDelta != null && hidDelta != null && Math.abs(visDelta) < 1.5 && Math.abs(hidDelta) >= 5) {
+  // 4) 第二批（仅已公开点判分）多波次对比：最新一波 10 个测试点的适配提分 / 承压回落
+  if (scoringScope === 'visible_only' && batchEffs && batchEffs.length >= 2) {
+    const latestIdx = batchEffs.length - 1;
+    const latestEff = batchEffs[latestIdx] ?? null;
+    const prevLatestEff = prevBatchEffs?.[latestIdx] ?? null;
+    const earlierValid = batchEffs.slice(0, latestIdx).filter((x): x is number => x != null);
+    const earlierAvg = earlierValid.length ? earlierValid.reduce((s, x) => s + x, 0) / earlierValid.length : null;
+    if (latestEff != null && prevLatestEff != null) {
+      const waveDelta = Math.round((latestEff - prevLatestEff) * 10) / 10;
+      if (waveDelta >= 5 && scoreDelta != null && scoreDelta > 0.2) {
+        return {
+          signal: 'case_adapt',
+          note: `第 ${latestIdx + 1} 批新用例均分 +${waveDelta.toFixed(1)}（${prevLatestEff.toFixed(1)}→${latestEff.toFixed(1)}），新点适配显著提速`,
+        };
+      }
+      if (waveDelta <= -6) {
+        return {
+          signal: 'case_drop',
+          note: `第 ${latestIdx + 1} 批新用例均分 ${waveDelta.toFixed(1)}（${prevLatestEff.toFixed(1)}→${latestEff.toFixed(1)}）`,
+        };
+      }
+    } else if (latestEff != null && earlierAvg != null && earlierAvg - latestEff >= 20 && scoreDelta != null && scoreDelta < -2) {
+      return {
+        signal: 'case_drop',
+        note: `新批均分 ${latestEff.toFixed(1)} 明显低于前批均分 ${earlierAvg.toFixed(1)}（疑新点泛化承压）`,
+      };
+    }
+  }
+
+  // 5) 第一批（全 50 用例实时判分）：公开几乎没变但 est_hid 大幅波动 → 隐藏用例探测/突破
+  if (scoringScope === 'all_50' && visDelta != null && hidDelta != null && Math.abs(visDelta) < 1.5 && Math.abs(hidDelta) >= 5) {
     if (hidDelta < 0) {
       return {
         signal: 'probe',
@@ -314,8 +397,8 @@ export function classifySubmissionSignal(input: {
     };
   }
 
-  // 5) 隐藏用例显著提速 vs 公开用例专项冲刺
-  if (scoreDelta != null && scoreDelta > 0.2 && hidDelta != null && visDelta != null) {
+  // 6) 第一批：隐藏用例显著提速 vs 公开用例专项冲刺
+  if (scoringScope === 'all_50' && scoreDelta != null && scoreDelta > 0.2 && hidDelta != null && visDelta != null) {
     if (hidDelta >= 1.5 && hidDelta > visDelta + 1.0) {
       return {
         signal: 'hidden_gain',
@@ -330,15 +413,15 @@ export function classifySubmissionSignal(input: {
     }
   }
 
-  // 6) 刷新观测队史最高分
-  if (prevPeakScore != null && score > prevPeakScore + 0.05) {
+  // 7) 刷新同代观测队史最高分
+  if (samePeakGen && prevPeakScore != null && score > prevPeakScore + 0.05) {
     return {
       signal: 'pb',
       note: `刷新历史峰值 ${prevPeakScore.toFixed(2)} → ${score.toFixed(2)} (+${(score - prevPeakScore).toFixed(2)})`,
     };
   }
 
-  // 7) 主动小幅降分 / 高频连交未创新高
+  // 8) 主动小幅降分 / 高频连交未创新高
   if (scoreDelta != null && scoreDelta < -0.5) {
     return {
       signal: 'probe',
@@ -363,7 +446,10 @@ export function classifySubmissionSignal(input: {
 
 export class ChangeLedger {
   private trackedSince: number | null = null;
-  private peakCache = new Map<string, number>();
+  private peakCache = new Map<string, { score: number; visibleCount: number }>();
+  private dailyDay = '';
+  private dailyBaseCache = new Map<string, number>();
+  private archivedBatches = new Set<string>();
   private writesSincePrune = 0;
   private lastTickAt = 0;
   private ticksSincePrune = 0;
@@ -430,10 +516,39 @@ export class ChangeLedger {
         peak_submitted_at TEXT,
         peak_submitter TEXT NOT NULL DEFAULT '',
         peak_cases_json TEXT,
+        visible_count INTEGER NOT NULL DEFAULT 5,
         PRIMARY KEY (team_key, slug)
       )
     `);
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_tpp_team ON team_problem_peaks (team_key)');
+
+    // 兼容存量 SQLite：补充 team_problem_peaks.visible_count 列
+    const peakCols = this.db.query<{ name: string }>('PRAGMA table_info(team_problem_peaks)');
+    if (!peakCols.some((c) => String(c.name) === 'visible_count')) {
+      this.db.exec('ALTER TABLE team_problem_peaks ADD COLUMN visible_count INTEGER NOT NULL DEFAULT 5');
+    }
+
+    // 每日队伍提交基线表（按北京时间自然日记录每队当日首帧 submission_count，用于精准计算「今日已交 X/100」）
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS daily_team_baselines (
+        bj_day TEXT NOT NULL,
+        team_key TEXT NOT NULL,
+        base_subs INTEGER NOT NULL,
+        first_at INTEGER NOT NULL,
+        PRIMARY KEY (bj_day, team_key)
+      )
+    `);
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_dtb_day ON daily_team_baselines (bj_day)');
+
+    // 批次终榜冻结归档表（12-28 23:59 自动封存第一批终榜，防第二批变更或跨赛段查验）
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS batch_archives (
+        batch_id TEXT PRIMARY KEY,
+        archived_at INTEGER NOT NULL,
+        meta_json TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      )
+    `);
 
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS team_total_changes (
@@ -480,11 +595,19 @@ export class ChangeLedger {
     // 把旧版本记成 sandbag 的 0 分 / 非 Pass 报错记录归回 probe
     this.db.exec(`UPDATE problem_changes SET signal = 'probe' WHERE signal = 'sandbag' AND (score <= 0 OR status != 'Pass')`);
 
-    const peaks = this.db.query<{ team_key: string; slug: string; peak_score: number }>(
-      'SELECT team_key, slug, peak_score FROM team_problem_peaks',
+    const peaks = this.db.query<{ team_key: string; slug: string; peak_score: number; visible_count: number }>(
+      'SELECT team_key, slug, peak_score, visible_count FROM team_problem_peaks',
     );
     for (const p of peaks) {
-      this.peakCache.set(`${p.team_key}:${p.slug}`, Number(p.peak_score));
+      this.peakCache.set(`${p.team_key}:${p.slug}`, {
+        score: Number(p.peak_score),
+        visibleCount: Number(p.visible_count || 5),
+      });
+    }
+
+    const archives = this.db.query<{ batch_id: string }>('SELECT batch_id FROM batch_archives');
+    for (const a of archives) {
+      this.archivedBatches.add(String(a.batch_id));
     }
   }
 
@@ -498,26 +621,29 @@ export class ChangeLedger {
     return this.trackedSince;
   }
 
-  /** 将快照中超过历史峰值的每队每题成绩写入 team_problem_peaks（内存缓存命中时 0 写入） */
+  /** 将快照中超过同代历史峰值的每队每题成绩写入 team_problem_peaks（公开用例数扩容时自动开启新一代基线） */
   syncPeaks(snap: Snapshot, now = Date.now()): number {
     this.markTracked(now);
     let updated = 0;
     for (const pb of snap.problems) {
       const slug = pb.meta.slug;
       const totalTc = pb.meta.totalTestcases;
+      const visCount = pb.meta.visibleTestcases.length || 5;
+      const scope = problemScoringScope(pb.meta);
       for (const r of pb.rows) {
         if (r.score <= 0 || (r.status && r.status !== 'Pass')) continue;
         const pk = `${r.teamKey}:${slug}`;
         const curPeak = this.peakCache.get(pk);
-        if (curPeak != null && r.score <= curPeak + 0.005) continue;
-        const eff = visibleEfficiencyOf(r, totalTc);
+        const sameGen = curPeak != null && curPeak.visibleCount === visCount;
+        if (sameGen && r.score <= curPeak.score + 0.005) continue;
+        const eff = visibleEfficiencyOf(r, totalTc, scope);
         const cases = casesOf(r);
         this.db.exec(
           `INSERT INTO team_problem_peaks (
             team_key, slug, team_name, problem_title, difficulty,
             peak_score, peak_est_hid, peak_visible_eff, peak_rank,
-            peak_at, peak_submitted_at, peak_submitter, peak_cases_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            peak_at, peak_submitted_at, peak_submitter, peak_cases_json, visible_count
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(team_key, slug) DO UPDATE SET
             team_name = excluded.team_name,
             problem_title = excluded.problem_title,
@@ -529,7 +655,8 @@ export class ChangeLedger {
             peak_at = excluded.peak_at,
             peak_submitted_at = excluded.peak_submitted_at,
             peak_submitter = excluded.peak_submitter,
-            peak_cases_json = excluded.peak_cases_json`,
+            peak_cases_json = excluded.peak_cases_json,
+            visible_count = excluded.visible_count`,
           r.teamKey,
           slug,
           r.name,
@@ -543,15 +670,16 @@ export class ChangeLedger {
           r.submittedAt ?? null,
           r.submitter || '',
           JSON.stringify(cases),
+          visCount,
         );
-        this.peakCache.set(pk, r.score);
+        this.peakCache.set(pk, { score: r.score, visibleCount: visCount });
         updated += 1;
       }
     }
     return updated;
   }
 
-  /** 对比前后两帧快照，持久化全量队伍的真实提交/藏分/Probe/总榜轨迹，并同步更新峰值表 */
+  /** 对比前后两帧快照，持久化全量队伍的真实提交/藏分/Probe/总榜轨迹，并同步更新同代峰值表（放点扩容轮不产生伪提交风暴） */
   recordDiff(prev: Snapshot, next: Snapshot, now = Date.now()): { problemChanges: number; totalChanges: number; peaksUpdated: number } {
     this.markTracked(now);
     // 先保证 prev 里的正分已有基线峰值，便于准确识别首次回撤
@@ -576,6 +704,11 @@ export class ChangeLedger {
       if (!oldPb) continue;
       const oldRows = new Map(oldPb.rows.map((r) => [r.teamKey, r]));
       const totalTc = pb.meta.totalTestcases;
+      const prevVisCount = oldPb.meta.visibleTestcases.length;
+      const nextVisCount = pb.meta.visibleTestcases.length;
+      const releasedNewCases = nextVisCount > prevVisCount;
+      const nextScope = problemScoringScope(pb.meta);
+      const prevScope = problemScoringScope(oldPb.meta);
 
       for (const r of pb.rows) {
         const old = oldRows.get(r.teamKey);
@@ -593,19 +726,23 @@ export class ChangeLedger {
         } else {
           const submittedChanged = Boolean(r.submittedAt && r.submittedAt !== old.submittedAt);
           const statusChanged = nextStatus !== prevStatus;
-          const timingChanged = casesChanged(nextCases, prevCases);
+          const timingComparable =
+            !oldPb.casesDeferred && !pb.casesDeferred && prevCases.length === nextCases.length;
+          const timingChanged = !releasedNewCases && timingComparable && casesChanged(nextCases, prevCases);
           const scoreDelta = r.score - old.score;
-          // 跳过「submittedAt/状态/公开耗时都没变、仅分数被动下降」的 tbest 全场重算噪音
-          if (wonCrown || submittedChanged || statusChanged || timingChanged || scoreDelta > 0.005) {
+          // 放点扩容瞬间（10→20→30→40→50）：仅记录真正产生新提交或夺冠的队伍，杜绝全场 800 队伪提交入库！
+          if (releasedNewCases) {
+            if (wonCrown || submittedChanged) shouldRecord = true;
+          } else if (wonCrown || submittedChanged || statusChanged || timingChanged || scoreDelta > 0.005) {
             shouldRecord = true;
           }
         }
 
         if (!shouldRecord) continue;
 
-        const nextEff = visibleEfficiencyOf(r, totalTc);
-        const prevEff = old ? visibleEfficiencyOf(old, oldPb.meta.totalTestcases) : null;
-        const prevPeak = this.peakCache.get(`${r.teamKey}:${pb.meta.slug}`) ?? null;
+        const nextEff = visibleEfficiencyOf(r, totalTc, nextScope);
+        const prevEff = old ? visibleEfficiencyOf(old, oldPb.meta.totalTestcases, prevScope) : null;
+        const prevPeakEntry = this.peakCache.get(`${r.teamKey}:${pb.meta.slug}`) ?? null;
         const subsDelta = subsDeltaByTeam.get(r.teamKey) ?? 0;
 
         const { signal, note } = classifySubmissionSignal({
@@ -619,7 +756,14 @@ export class ChangeLedger {
           visibleEff: nextEff.visibleEffPct,
           prevEstHid: prevEff?.estHid ?? null,
           estHid: nextEff.estHid,
-          prevPeakScore: prevPeak,
+          prevPeakScore: prevPeakEntry?.score ?? null,
+          prevPeakVisibleCount: prevPeakEntry?.visibleCount ?? null,
+          visibleCount: nextVisCount || 5,
+          prevVisibleCount: prevVisCount || 5,
+          releasedNewCases,
+          scoringScope: nextScope,
+          prevBatchEffs: prevEff?.batchEffs,
+          batchEffs: nextEff.batchEffs,
           subsDelta,
         });
 
@@ -732,6 +876,10 @@ export class ChangeLedger {
       const pb = probBySlug.get(pr.slug);
       const total = totalByKey.get(pr.team_key);
       if (!pb || !total) continue;
+      // 严禁拿少测试点时代的旧峰值对比扩容后的当前得分（杜绝第二批分批放点时的藏分大面积误报）
+      const curVisCount = pb.meta.visibleTestcases.length || 5;
+      const peakVisCount = Number(pr.visible_count || 5);
+      if (peakVisCount !== curVisCount) continue;
       const cell = total.problems[pr.slug];
       if (!cell || cell.score <= 0) continue;
       if (cell.status && cell.status !== 'Pass') continue;
@@ -816,11 +964,16 @@ export class ChangeLedger {
             `SELECT * FROM team_problem_peaks WHERE team_key = ? ORDER BY difficulty DESC, slug ASC`,
             teamKey,
           );
+    const now = Date.now();
+    const latestTotalSubs = totalRows[0] ? Number(totalRows[0].submission_count) : null;
+    const todaySubs = latestTotalSubs != null ? this.getTeamTodaySubs(teamKey, latestTotalSubs, now) : null;
     return {
       ok: true,
       teamKey,
       pollIntervalSec: this.pollIntervalSec,
       trackedSince: this.trackedSince,
+      todaySubs,
+      dailyTeamQuota: dailyTeamQuotaForTime(now).quota,
       peaks: peakRows.map(mapPeak),
       totalChanges: totalRows.map(mapTotalChange),
       problemChanges: page.map(mapProblemChange),
@@ -1013,5 +1166,227 @@ export class ChangeLedger {
       changes24h,
       signalBreakdown: sigRows.map((r) => ({ name: String(r.signal), count: Number(r.c) })),
     };
+  }
+
+  // ---------------------------------------------------------------- 每日提交配额基线（全队今日已用 X / 100）
+
+  private ensureDailyCacheLoaded(bjDay: string) {
+    if (this.dailyDay === bjDay) return;
+    this.dailyDay = bjDay;
+    this.dailyBaseCache.clear();
+    const rows = this.db.query<{ team_key: string; base_subs: number }>(
+      'SELECT team_key, base_subs FROM daily_team_baselines WHERE bj_day = ?',
+      bjDay,
+    );
+    for (const r of rows) {
+      this.dailyBaseCache.set(String(r.team_key), Number(r.base_subs));
+    }
+    // 首次升级当日若基线表为空，尝试从今天已有的 team_total_changes 回溯当日零点后最早基线
+    if (this.dailyBaseCache.size === 0) {
+      const startMs = bjDayStartMs(bjDay);
+      if (Number.isFinite(startMs)) {
+        const backfilled = this.db.query<{ team_key: string; base_subs: number }>(
+          `SELECT team_key, MIN(MAX(0, submission_count - subs_delta)) AS base_subs
+           FROM team_total_changes
+           WHERE detected_at >= ?
+           GROUP BY team_key`,
+          startMs,
+        );
+        for (const b of backfilled) {
+          const base = Math.max(0, Number(b.base_subs));
+          this.dailyBaseCache.set(String(b.team_key), base);
+          this.db.exec(
+            'INSERT OR IGNORE INTO daily_team_baselines (bj_day, team_key, base_subs, first_at) VALUES (?, ?, ?, ?)',
+            bjDay,
+            String(b.team_key),
+            base,
+            startMs,
+          );
+        }
+      }
+    }
+    // 清理 7 天前的旧日基线
+    const pruneDay = bjDayOf(bjDayStartMs(bjDay) - 7 * 86_400_000);
+    this.db.exec('DELETE FROM daily_team_baselines WHERE bj_day < ?', pruneDay);
+  }
+
+  /**
+   * 同步北京时间当日各队提交基线，并返回全队今日已提交次数 Map<teamKey, todaySubs>。
+   * 跨零点首帧若传入 prevSnap，会优先采用跨日前最后一帧的 submissionCount 作为零点基线，避免丢掉零点后首批提交。
+   */
+  syncDailyBaselines(snap: Snapshot, now = Date.now(), prevSnap: Snapshot | null = null): Map<string, number> {
+    const bjDay = bjDayOf(now);
+    this.ensureDailyCacheLoaded(bjDay);
+    const prevMap = prevSnap ? new Map(prevSnap.total.rows.map((r) => [r.teamKey, r.submissionCount])) : null;
+    const out = new Map<string, number>();
+
+    for (const r of snap.total.rows) {
+      let base = this.dailyBaseCache.get(r.teamKey);
+      if (base == null) {
+        const prevSubs = prevMap?.get(r.teamKey);
+        base = prevSubs != null && prevSubs <= r.submissionCount ? prevSubs : r.submissionCount;
+        this.dailyBaseCache.set(r.teamKey, base);
+        this.db.exec(
+          'INSERT OR IGNORE INTO daily_team_baselines (bj_day, team_key, base_subs, first_at) VALUES (?, ?, ?, ?)',
+          bjDay,
+          r.teamKey,
+          base,
+          now,
+        );
+      } else if (r.submissionCount < base) {
+        // 防上游清理违规/作废提交导致总提交计数回退
+        base = r.submissionCount;
+        this.dailyBaseCache.set(r.teamKey, base);
+        this.db.exec(
+          'UPDATE daily_team_baselines SET base_subs = ? WHERE bj_day = ? AND team_key = ?',
+          base,
+          bjDay,
+          r.teamKey,
+        );
+      }
+      out.set(r.teamKey, Math.max(0, r.submissionCount - base));
+    }
+    return out;
+  }
+
+  /** 将今日提交消耗原地回填到快照总榜（零额外请求即可在 StarBar / 总榜 / 队伍抽屉透出） */
+  enrichSnapshotDailySubs(snap: Snapshot, now = Date.now(), prevSnap: Snapshot | null = null): Snapshot {
+    const todayMap = this.syncDailyBaselines(snap, now, prevSnap);
+    for (const r of snap.total.rows) {
+      const used = todayMap.get(r.teamKey);
+      if (used != null) r.todaySubs = used;
+    }
+    return snap;
+  }
+
+  getTeamTodaySubs(teamKey: string, currentSubmissionCount: number, now = Date.now()): number | null {
+    const bjDay = bjDayOf(now);
+    this.ensureDailyCacheLoaded(bjDay);
+    const base = this.dailyBaseCache.get(teamKey);
+    if (base == null) return null;
+    return Math.max(0, currentSubmissionCount - base);
+  }
+
+  // ---------------------------------------------------------------- 第一批（12-28 23:59）终榜自动归档
+
+  /** 手动或自动封存指定批次终榜至 SQLite */
+  archiveBatch(batchId: 'batch1', snap: Snapshot, now = Date.now()): BatchArchivePayload {
+    const firstProblems = snap.problems.filter((pb) => problemBatchOf(pb.meta) === 'first');
+    const targetProblems = firstProblems.length > 0 ? firstProblems : snap.problems;
+    const targetSlugs = new Set(targetProblems.map((p) => p.meta.slug));
+    const diffBySlug = new Map(targetProblems.map((p) => [p.meta.slug, p.meta.difficulty]));
+
+    const rows: BatchArchiveTeam[] = snap.total.rows
+      .map((r) => {
+        let weighted = 0;
+        let bonus = 0;
+        let leaderCount = 0;
+        let passCount = 0;
+        const problems: BatchArchiveTeam['problems'] = {};
+        for (const slug of targetSlugs) {
+          const cell = r.problems[slug];
+          if (!cell) continue;
+          const diff = diffBySlug.get(slug) ?? 1;
+          problems[slug] = {
+            rank: cell.rank,
+            score: cell.score,
+            ...(cell.isLeader ? { isLeader: true } : {}),
+          };
+          if (cell.score > 0) {
+            passCount += 1;
+            weighted += cell.score * diff;
+            if (cell.isLeader) {
+              leaderCount += 1;
+              bonus += diff * 10;
+            }
+          }
+        }
+        const weightedScore = Math.round(weighted * 100) / 100;
+        const score = Math.round((weightedScore + bonus) * 100) / 100;
+        return {
+          rank: 0,
+          teamKey: r.teamKey,
+          displayId: r.displayId,
+          name: r.name,
+          score,
+          weightedScore,
+          leaderBonus: bonus,
+          leaderCount,
+          passCount,
+          submissionCount: r.submissionCount,
+          problems,
+        };
+      })
+      .sort((a, b) => b.score - a.score || b.passCount - a.passCount || a.submissionCount - b.submissionCount);
+
+    let prevScore: number | null = null;
+    let prevRank = 0;
+    rows.forEach((r, i) => {
+      if (i > 0 && Math.abs(r.score - prevScore!) < 1e-6) r.rank = prevRank;
+      else prevRank = r.rank = i + 1;
+      prevScore = r.score;
+    });
+
+    const cutoffsList = computeCutoffs(rows, [1, 3, 10, 20, 50, 100]);
+    const cutoffs: Record<string, number | null> = {};
+    for (const c of cutoffsList) cutoffs[String(c.rank)] = c.score;
+
+    const meta: BatchArchiveMeta = {
+      batchId,
+      label: '第一批算子赛终榜归档（2026-12-28 截榜）',
+      archivedAt: now,
+      snapshotGeneratedAt: snap.generatedAt,
+      teamCount: rows.length,
+      problemCount: targetProblems.length,
+      topTeamName: rows[0]?.name ?? null,
+      topScore: rows[0]?.score ?? null,
+      cutoffs,
+    };
+
+    const payload: BatchArchivePayload = {
+      ok: true,
+      meta,
+      problems: targetProblems.map((p) => ({
+        slug: p.meta.slug,
+        title: p.meta.title,
+        difficulty: p.meta.difficulty,
+        leaderName: p.rows[0]?.name ?? null,
+        leaderScore: p.rows[0]?.score ?? null,
+      })),
+      rows,
+    };
+
+    this.db.exec(
+      `INSERT OR REPLACE INTO batch_archives (batch_id, archived_at, meta_json, payload_json)
+       VALUES (?, ?, ?, ?)`,
+      batchId,
+      now,
+      JSON.stringify(meta),
+      JSON.stringify(payload),
+    );
+    this.archivedBatches.add(batchId);
+    return payload;
+  }
+
+  /** 当北京时间跨过第一批截榜时刻（2026-12-28 23:59）时自动封存第一批终榜（幂等，仅归档一次） */
+  maybeArchiveBatch1(snap: Snapshot, now = Date.now()): boolean {
+    if (this.archivedBatches.has('batch1')) return false;
+    if (now < BATCH1_END_MS) return false;
+    if (!snap.total.rows.length) return false;
+    this.archiveBatch('batch1', snap, now);
+    return true;
+  }
+
+  getBatchArchive(batchId: string): BatchArchivePayload | null {
+    const row = this.db.query<{ payload_json: string }>(
+      'SELECT payload_json FROM batch_archives WHERE batch_id = ?',
+      batchId.trim().toLowerCase(),
+    )[0];
+    if (!row) return null;
+    try {
+      return JSON.parse(row.payload_json) as BatchArchivePayload;
+    } catch {
+      return null;
+    }
   }
 }

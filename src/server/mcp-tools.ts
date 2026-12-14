@@ -3,23 +3,28 @@ import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { cadenceFromHistoryPoints, fmtHourRange } from '../shared/cadence.ts';
 import {
+  caseLeaderTally,
   compareTeams,
   computeCutoffs,
   diagnoseTeam,
   nearSweepTeams,
   nextTierForRow,
   operatorBattles,
+  problemBatchOf,
+  problemScoringScope,
   recentActivity,
   searchProblemRows,
   searchTotalRows,
   visibleCaseLeaders,
   visibleEfficiencyOf,
 } from '../shared/insights.ts';
-import type { ChangesPayload, HistoryPayload, Snapshot, TeamHistoryPayload } from '../shared/types.ts';
+import { BATCH2_TESTCASE_RELEASES, batchScheduleProgress, dailyTeamQuotaForTime } from '../shared/schedule.ts';
+import type { ChangesPayload, HistoryPayload, ProblemBoard, Snapshot, TeamHistoryPayload } from '../shared/types.ts';
 import { getSnapshot } from './upstream.ts';
 
 export interface McpDataSource {
   getSnapshot(): Promise<Snapshot>;
+  getProblemBoard?(slug: string): Promise<ProblemBoard | null>;
   getHistory?(): Promise<HistoryPayload>;
   getTeamHistory?(teamKey: string, opts?: { slug?: string; limit?: number }): Promise<TeamHistoryPayload>;
   getRecentChanges?(opts?: {
@@ -125,7 +130,7 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
     'ict_list_boards',
     {
       title: '发现 ICT 算子赛榜单',
-      description: '列出赛事元信息、总榜及全部 10 道算子题的 boardId（slug）、难度权重（×1/×2/×3）、榜首奖励（+10×难度）、当前榜首与数据时效。',
+      description: '列出赛事元信息、当前批次与放点进度、总榜及全部算子题的 boardId（slug）、所属批次（first/second）、判分口径（all_50/visible_only）、难度权重（×1/×2/×3）、榜首奖励（+10×难度）、当前榜首与数据时效。',
       inputSchema: z.object({}).strict(),
       outputSchema,
       annotations,
@@ -134,6 +139,7 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
       run(async () => {
         const snap = await source.getSnapshot();
         const at = now();
+        const prog = batchScheduleProgress(snap.contest.startTime, snap.contest.endTime, at);
         const boards = [
           {
             boardId: 'total',
@@ -150,6 +156,10 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
             problemId: pb.meta.id,
             kind: 'problem',
             title: pb.meta.title,
+            batch: problemBatchOf(pb.meta),
+            scoringScope: problemScoringScope(pb.meta),
+            visibleTestcaseCount: pb.meta.visibleTestcases.length,
+            totalTestcases: pb.meta.totalTestcases,
             difficulty: pb.meta.difficulty,
             crownBonus: pb.meta.difficulty * 10,
             rankedTeams: pb.rows.length,
@@ -166,6 +176,23 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
           ok: true,
           status: snap.problems.some((p) => p.error) || snap.total.error ? 'partial' : 'ok',
           contest: snap.contest,
+          schedule: {
+            phase: prog.phase,
+            phaseLabel: prog.phaseLabel,
+            milestoneLabel: prog.milestoneLabel,
+            milestoneDate: prog.milestoneDate,
+            milestoneRemainLabel: prog.milestoneRemainLabel,
+            dailyLimitLabel: prog.dailyLimitLabel,
+            dailyTeamQuota: prog.dailyTeamQuota,
+            currentBatch2Wave: prog.currentBatch2Wave,
+            nextBatch2Wave: prog.nextBatch2Wave,
+            batch2Releases: BATCH2_TESTCASE_RELEASES.map((w) => ({
+              wave: w.wave,
+              at: w.dateLabel,
+              cumulative: w.cumulative,
+              ...(w.note ? { note: w.note } : {}),
+            })),
+          },
           boards,
           readOnly: true,
           authentication: 'none',
@@ -182,7 +209,7 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
         .object({
           boardId: boardIdSchema,
           query: z.string().trim().max(120).optional().describe('关键词，空格分词且须全部命中'),
-          onlyFullPass: z.boolean().optional().describe('仅总榜生效：只看 10 题全通队伍'),
+          onlyFullPass: z.boolean().optional().describe('仅总榜生效：只看全通队伍'),
           onlyLeaders: z.boolean().optional().describe('仅总榜生效：只看至少手握 1 题榜首的队伍'),
           offset: z.number().int().min(0).max(100_000).default(0),
           limit: z.number().int().min(1).max(100).default(20),
@@ -222,6 +249,7 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
               passCount: r.passCount,
               attemptCount: r.attemptCount,
               submissionCount: r.submissionCount,
+              ...(r.todaySubs != null ? { todaySubs: r.todaySubs } : {}),
               latestSubmitAt: r.latestSubmitAt,
             })),
           };
@@ -229,17 +257,23 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
 
         const pb = snap.problems.find((p) => p.meta.slug === id || p.meta.id.toLowerCase() === id);
         if (!pb) return { ok: false, status: 'not_found', boardId: args.boardId, message: '未找到该算子题，请先调用 ict_list_boards' };
+        const scope = problemScoringScope(pb.meta);
         const rows = searchProblemRows(pb.rows, args.query);
         const page = rows.slice(args.offset, args.offset + args.limit);
+        const multiCase = pb.meta.visibleTestcases.length > 10;
         return {
           ok: true,
           status: page.length ? 'ok' : 'empty',
           boardId: pb.meta.slug,
           problem: {
             title: pb.meta.title,
+            batch: problemBatchOf(pb.meta),
+            scoringScope: scope,
             difficulty: pb.meta.difficulty,
             crownBonus: pb.meta.difficulty * 10,
-            visibleTestcases: pb.meta.visibleTestcases,
+            visibleTestcaseCount: pb.meta.visibleTestcases.length,
+            totalTestcases: pb.meta.totalTestcases,
+            ...(multiCase ? {} : { visibleTestcases: pb.meta.visibleTestcases }),
           },
           meta: buildMeta(pb.fetchedAt, pb.stale, pb.error, at, snap.generatedAt),
           total: rows.length,
@@ -247,7 +281,7 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
           limit: args.limit,
           hasMore: args.offset + page.length < rows.length,
           rows: page.map((r) => {
-            const eff = visibleEfficiencyOf(r, pb.meta.totalTestcases);
+            const eff = visibleEfficiencyOf(r, pb.meta.totalTestcases, scope);
             return {
               rank: r.rank,
               teamKey: r.teamKey,
@@ -258,8 +292,13 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
               visibleEffPct: eff.visibleEffPct,
               estHid: eff.estHid,
               hiddenDelta: eff.hiddenDelta,
+              avgRatio: eff.avgRatio,
+              nearBestCount: eff.nearBestCount,
+              worstCaseIndex: eff.worstCaseIndex,
+              worstRatio: eff.worstRatio,
+              ...(eff.batchEffs ? { batchEffs: eff.batchEffs } : {}),
               submittedAt: r.submittedAt,
-              testcases: r.testcases,
+              ...(multiCase ? {} : { testcases: r.testcases }),
             };
           }),
         };
@@ -269,8 +308,8 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
   server.registerTool(
     'ict_get_team',
     {
-      title: '队伍 10 题画像与提分诊断',
-      description: '按 teamId / displayId / 精确队名查询一支队伍在总榜和全部 10 道算子题上的详细得分、榜首奖励与逐题提分空间（含反超榜首可获总分增量）。',
+      title: '队伍全题画像与提分诊断',
+      description: '按 teamId / displayId / 精确队名查询一支队伍在总榜和全部算子题上的详细得分、榜首奖励、今日提交消耗与逐题提分空间（含反超榜首可获总分增量）。',
       inputSchema: z.object({ team: teamIdSchema }).strict(),
       outputSchema,
       annotations,
@@ -303,7 +342,7 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
     'ict_analyze_cutoff',
     {
       title: '分析分数线与冲刺形势',
-      description: '计算总榜或单题榜的指定名次分数线（默认第 10 / 50 / 100 名），可选指定队伍计算差距；总榜附带 10 题全通人数与 8~9 题冲刺队伍列表。',
+      description: '计算总榜或单题榜的指定名次分数线（默认第 10 / 50 / 100 名），可选指定队伍计算差距；总榜附带全通人数与差 1–2 题冲刺队伍数量。',
       inputSchema: z
         .object({
           boardId: boardIdSchema.default('total'),
@@ -373,12 +412,23 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
     'ict_analyze_problem',
     {
       title: '算子榜首战局与公开用例 tbest 分析',
-      description: '分析全部 10 道算子的榜首归属、冠亚军分差、通过率；传入特定 boardId 时返回该题 5 个公开用例的全场最优耗时 tbest 与前 10 名实测倍率。',
-      inputSchema: z.object({ boardId: z.string().trim().max(60).optional().describe('可选算子 slug；省略时返回全部 10 题战局总览') }).strict(),
+      description: '分析全部算子的榜首归属、冠亚军分差、离群 tbest 与通过率；传入特定 boardId 时返回该题公开用例 tbest 持有者与前 10 名表现（第二批多用例题支持传 caseBatch=1..5 按每 10 个用例分批查看，避免上下文膨胀）。',
+      inputSchema: z
+        .object({
+          boardId: z.string().trim().max(60).optional().describe('可选算子 slug；省略时返回全部算子战局总览'),
+          caseBatch: z
+            .number()
+            .int()
+            .min(1)
+            .max(5)
+            .optional()
+            .describe('多用例题（>10 公开用例）可选分批号 1..5（分别对应 C1–10、C11–20…C41–50）'),
+        })
+        .strict(),
       outputSchema,
       annotations,
     },
-    ({ boardId }) =>
+    ({ boardId, caseBatch }) =>
       run(async () => {
         const snap = await source.getSnapshot();
         const at = now();
@@ -386,6 +436,10 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
           const battles = operatorBattles(snap.problems).map((b) => ({
             slug: b.slug,
             title: b.title,
+            batch: b.batch,
+            scoringScope: b.scoringScope,
+            visibleCount: b.visibleCount,
+            totalTestcases: b.totalTestcases,
             difficulty: b.difficulty,
             crownBonus: b.crownBonus,
             rankedCount: b.rankedCount,
@@ -397,6 +451,9 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
             headroomTo100: b.headroomTo100,
             top10Cutoff: b.top10Cutoff,
             medianScore: b.medianScore,
+            ...(b.maxOutlierRatio != null && b.maxOutlierRatio >= 3
+              ? { maxOutlierRatio: b.maxOutlierRatio, outlierCaseIndex: b.outlierCaseIndex }
+              : {}),
           }));
           return {
             ok: true,
@@ -406,18 +463,55 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
           };
         }
         const id = boardId.toLowerCase();
-        const pb = snap.problems.find((p) => p.meta.slug === id || p.meta.id.toLowerCase() === id);
+        let pb = snap.problems.find((p) => p.meta.slug === id || p.meta.id.toLowerCase() === id);
         if (!pb) return { ok: false, status: 'not_found', boardId, message: '未找到该算子题' };
+        if (pb.casesDeferred && source.getProblemBoard) {
+          pb = (await source.getProblemBoard(pb.meta.slug).catch(() => null)) ?? pb;
+        }
+        const scope = problemScoringScope(pb.meta);
+        const allLeaders = visibleCaseLeaders(pb);
+        const visCount = pb.meta.visibleTestcases.length;
+        const multiCase = visCount > 10;
+        const startIdx = caseBatch != null ? (caseBatch - 1) * 10 : 0;
+        const endIdx = caseBatch != null ? Math.min(visCount, startIdx + 10) : multiCase ? Math.min(visCount, 10) : visCount;
+        const slicedLeaders = allLeaders.slice(startIdx, endIdx);
+        const outlierCases = allLeaders
+          .filter((cl) => cl.outlierRatio != null && cl.outlierRatio >= 3)
+          .map((cl) => ({
+            index: cl.index,
+            fastestTime: cl.fastestTime,
+            secondFastestTime: cl.secondFastestTime,
+            outlierRatio: cl.outlierRatio,
+            holder: cl.holders[0]?.name ?? null,
+          }));
+        const { caseLeaders: _drop, ...metaClean } = pb.meta;
         return {
           ok: true,
           status: 'ok',
           meta: buildMeta(pb.fetchedAt, pb.stale, pb.error, at, snap.generatedAt),
-          problem: pb.meta,
-          visibleCaseLeaders: visibleCaseLeaders(pb),
-          top10: pb.rows.slice(0, 10).map((r) => ({
-            ...r,
-            ...visibleEfficiencyOf(r, pb.meta.totalTestcases),
-          })),
+          problem: {
+            ...metaClean,
+            batch: problemBatchOf(pb.meta),
+            scoringScope: scope,
+            visibleTestcases: multiCase ? pb.meta.visibleTestcases.slice(startIdx, endIdx) : pb.meta.visibleTestcases,
+          },
+          ...(multiCase
+            ? {
+                caseBatchApplied: caseBatch ?? 1,
+                totalCaseBatches: Math.ceil(visCount / 10),
+                caseLeaderTally: caseLeaderTally(allLeaders).slice(0, 10),
+              }
+            : {}),
+          outlierCases,
+          visibleCaseLeaders: slicedLeaders,
+          top10: pb.rows.slice(0, 10).map((r) => {
+            const eff = visibleEfficiencyOf(r, pb.meta.totalTestcases, scope);
+            return {
+              ...r,
+              testcases: multiCase ? r.testcases.slice(startIdx, endIdx) : r.testcases,
+              ...eff,
+            };
+          }),
         };
       }),
   );
@@ -464,6 +558,7 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
             totalDiff: cmp.totalDiff,
             weightedDiff: cmp.weightedDiff,
             bonusDiff: cmp.bonusDiff,
+            ...(cmp.batchDiffs ? { batchDiffs: cmp.batchDiffs } : {}),
             winsA: cmp.winsA,
             winsB: cmp.winsB,
             ties: cmp.ties,
@@ -490,9 +585,9 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
           boardId: z.string().trim().max(60).optional().describe('可选算子 slug 过滤'),
           team: teamIdSchema.optional().describe('可选队伍过滤'),
           signal: z
-            .enum(['crown', 'sandbag', 'probe', 'restore', 'hidden_gain', 'visible_spike', 'pb', 'new', 'submit'])
+            .enum(['crown', 'sandbag', 'probe', 'restore', 'hidden_gain', 'visible_spike', 'case_drop', 'case_adapt', 'pb', 'new', 'submit'])
             .optional()
-            .describe('可选行为意图信号过滤，例如 sandbag（藏分回撤）或 probe（探测）'),
+            .describe('可选行为意图信号过滤，例如 sandbag（藏分回撤）、probe（探测）或 case_drop/case_adapt（二批放点承压/适配）'),
           limit: z.number().int().min(1).max(100).default(30),
         })
         .strict(),
@@ -613,7 +708,18 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
           ok: true,
           status: 'ok',
           meta: buildMeta(snap.total.fetchedAt, snap.total.stale, snap.total.error, at, snap.generatedAt),
-          team: total ? { teamKey: total.teamKey, name: total.name, rank: total.rank, score: total.score, passCount: total.passCount, submissionCount: total.submissionCount } : { teamKey },
+          team: total
+            ? {
+                teamKey: total.teamKey,
+                name: total.name,
+                rank: total.rank,
+                score: total.score,
+                passCount: total.passCount,
+                submissionCount: total.submissionCount,
+                todaySubs: hist.todaySubs ?? total.todaySubs ?? null,
+                dailyTeamQuota: hist.dailyTeamQuota ?? dailyTeamQuotaForTime(at).quota,
+              }
+            : { teamKey },
           pollIntervalSec: hist.pollIntervalSec,
           trackedSince: safeIso(hist.trackedSince),
           observedPeakWeightedScore: Math.round(peakWeighted * 100) / 100,

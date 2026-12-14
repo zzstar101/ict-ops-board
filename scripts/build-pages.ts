@@ -1,7 +1,7 @@
 // GitHub Pages 静态构建：前端 + 完整榜单快照（CI 每 10 分钟抓一次）
 //   bun scripts/build-pages.ts   → dist/pages
 import { cp, mkdir, rm } from 'node:fs/promises';
-import { errMsg, getSnapshot } from '../src/server/upstream.ts';
+import { compactSnapshotForWire, errMsg, getSnapshot, INLINE_MAX_VISIBLE_CASES } from '../src/server/upstream.ts';
 import type { Snapshot } from '../src/shared/types.ts';
 import { buildClient } from './build.ts';
 import { renderPagesHtml } from './pages-html.ts';
@@ -50,7 +50,16 @@ snap.static = {
   brokenBoards: broken,
 };
 await mkdir(`${OUT}/data`, { recursive: true });
-await Bun.write(`${OUT}/data/snapshot.json`, JSON.stringify(snap));
+const wireSnap = compactSnapshotForWire(snap, INLINE_MAX_VISIBLE_CASES);
+await Bun.write(`${OUT}/data/snapshot.json`, JSON.stringify(wireSnap));
+for (const pb of snap.problems) {
+  if (pb.meta.visibleTestcases.length > INLINE_MAX_VISIBLE_CASES) {
+    await Bun.write(
+      `${OUT}/data/board-${pb.meta.slug}.json`,
+      JSON.stringify({ kind: 'problem', contest: snap.contest, problem: pb }),
+    );
+  }
+}
 
 const probRows = snap.problems.reduce((n, p) => n + p.rows.length, 0);
 console.log(

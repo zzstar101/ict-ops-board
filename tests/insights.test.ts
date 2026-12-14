@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  caseLeaderTally,
   compareTeams,
   computeCutoffs,
   detectSandbagSuspects,
@@ -15,7 +16,7 @@ import {
   visibleCaseLeaders,
   visibleEfficiencyOf,
 } from '../src/shared/insights.ts';
-import { enrichTotalWithProblems, rankProblemRows, rankTotalRows } from '../src/server/upstream.ts';
+import { compactSnapshotForWire, enrichTotalWithProblems, rankProblemRows, rankTotalRows } from '../src/server/upstream.ts';
 import type { ProblemBoard, Snapshot, TotalRow } from '../src/shared/types.ts';
 
 function makeProblem(slug: string, title: string, difficulty: number, rows: { key: string; name: string; score: number; at?: string }[]): ProblemBoard {
@@ -379,5 +380,138 @@ describe('ICT scoring enrichment & insights', () => {
     expect(hit.items[0]!.reason).toBe('peak_drop');
     expect(hit.estimatedGain).toBe(144);
     expect(hit.estimatedRank).toBe(1);
+  });
+
+  test('supports Batch 2 visible_only multi-case summary, wire compaction, outlier tbest, and release diffs', () => {
+    // Build a 20-visible-case Batch 2 problem where team A dominates wave 1 (C1-10) and slows on wave 2 (C11-20),
+    // and Case 1 has a 5x outlier tbest!
+    const vis20 = Array.from({ length: 20 }, (_, i) => ({
+      id: `b2tc-${i + 1}`,
+      index: i + 1,
+      caseId: i + 1,
+      tbest: i === 0 ? 2.0 : 10.0,
+    }));
+    const casesA = vis20.map((tc, i) => ({
+      time: i === 0 ? 2.0 : i < 10 ? 10.2 : 16.0,
+      ratio: i === 0 ? 1.0 : i < 10 ? 1.02 : 1.6,
+    }));
+    const casesB = vis20.map((tc, i) => ({
+      time: i === 0 ? 10.0 : 11.0,
+      ratio: i === 0 ? 5.0 : 1.1,
+    }));
+
+    const batch2Pb: ProblemBoard = {
+      meta: {
+        id: 'pid-b2',
+        slug: 'flashattn_v2',
+        title: 'FlashAttnV2',
+        difficulty: 3,
+        batch: 'second',
+        scoringScope: 'visible_only',
+        cannVersion: '9.1.0',
+        totalTestcases: 50,
+        visibleTestcases: vis20,
+        attemptCount: 50,
+        passCount: 40,
+        wrongCount: 5,
+        failCount: 1,
+        submissionCount: 200,
+        sourceUrl: 'https://cannjudge.cn/public/ictcompetition/flashattn_v2',
+      },
+      rows: rankProblemRows([
+        {
+          rank: 0,
+          teamKey: 't1',
+          displayId: 1,
+          name: 'Alpha',
+          submitter: 'devA',
+          score: 80.5,
+          submittedAt: '2027-01-16T02:00:00.000Z',
+          testcases: casesA,
+        },
+        {
+          rank: 0,
+          teamKey: 't2',
+          displayId: 2,
+          name: 'Beta',
+          submitter: 'devB',
+          score: 87.3,
+          submittedAt: '2027-01-16T01:00:00.000Z',
+          testcases: casesB,
+        },
+      ]),
+      reportedTotal: 2,
+      truncated: false,
+      error: null,
+      stale: false,
+      fetchedAt: Date.parse('2027-01-16T03:00:00.000Z'),
+    };
+
+    // 1) visible_only must NOT fabricate est_hid, and must compute batchEffs (2 waves), nearBestCount, worstRatio, and 20-char heat
+    const effA = visibleEfficiencyOf(batch2Pb.rows.find((r) => r.teamKey === 't1')!, 50, 'visible_only');
+    expect(effA.estHid).toBeNull();
+    expect(effA.passCount).toBe(20);
+    expect(effA.nearBestCount).toBe(10);
+    expect(effA.worstRatio).toBe(1.6);
+    expect(effA.batchEffs).toHaveLength(2);
+    expect(effA.batchEffs![0]!).toBeGreaterThan(95);
+    expect(effA.batchEffs![1]!).toBeCloseTo(62.5, 1);
+    expect(effA.heat).toHaveLength(20);
+    expect(effA.heat!.slice(0, 10)).toBe('1111111111');
+    expect(effA.heat!.slice(10)).toBe('3333333333');
+
+    // 2) Outlier tbest detection on Case 1 (Alpha 2.0us vs Beta 10.0us => 5.0x outlier) + caseLeaderTally
+    const leaders = visibleCaseLeaders(batch2Pb);
+    expect(leaders[0]!.outlierRatio).toBe(5);
+    expect(leaders[0]!.secondFastestTime).toBe(10);
+    const tally = caseLeaderTally(leaders);
+    expect(tally[0]!.count).toBe(10); // Both Alpha (C1-10) and Beta (C11-20) hold 10 cases each
+
+    // 3) compactSnapshotForWire strips >10 testcases into summary + caseLeaders + casesDeferred=true
+    const baseSnap = makeSnapshot();
+    const combinedSnap: Snapshot = {
+      ...baseSnap,
+      problems: [...baseSnap.problems, batch2Pb],
+      total: {
+        ...baseSnap.total,
+        rows: enrichTotalWithProblems(baseSnap.total.rows, [...baseSnap.problems, batch2Pb]),
+      },
+    };
+    const compacted = compactSnapshotForWire(combinedSnap, 10);
+    const compactedB1 = compacted.problems.find((p) => p.meta.slug === 'concatd')!;
+    const compactedB2 = compacted.problems.find((p) => p.meta.slug === 'flashattn_v2')!;
+    expect(compactedB1.casesDeferred).toBeUndefined();
+    expect(compactedB1.rows[0]!.testcases).toHaveLength(1);
+    expect(compactedB2.casesDeferred).toBe(true);
+    expect(compactedB2.rows[0]!.testcases).toHaveLength(0);
+    expect(compactedB2.rows[0]!.summary?.heat).toHaveLength(20);
+    expect(compactedB2.meta.caseLeaders).toHaveLength(20);
+    // visibleEfficiencyOf & visibleCaseLeaders still work seamlessly on compacted board!
+    const effAfterCompact = visibleEfficiencyOf(
+      compactedB2.rows.find((r) => r.teamKey === 't1')!,
+      50,
+      'visible_only',
+    );
+    expect(effAfterCompact.nearBestCount).toBe(10);
+    expect(effAfterCompact.estHid).toBeNull();
+    expect(visibleCaseLeaders(compactedB2)[0]!.outlierRatio).toBe(5);
+
+    // 4) compareTeams splits first vs second batch diffs cleanly
+    const cmp = compareTeams(combinedSnap, 't1', 't2')!;
+    expect(cmp.batchDiffs).not.toBeNull();
+    expect(cmp.batchDiffs!.first).toBe(15); // Alpha +15 over Beta on Batch 1
+    expect(cmp.batchDiffs!.second).toBeLessThan(0); // Beta leads FlashAttnV2
+
+    // 5) diffSnapshots emits a 'release' event when visibleTestcases grows 10 -> 20 without passive-drop spam
+    const prev10 = structuredClone(combinedSnap);
+    const p10 = prev10.problems.find((p) => p.meta.slug === 'flashattn_v2')!;
+    p10.meta.visibleTestcases = vis20.slice(0, 10);
+    for (const r of p10.rows) {
+      r.testcases = r.testcases.slice(0, 10);
+      r.score = 95;
+    }
+    const relDiffs = diffSnapshots(prev10, combinedSnap, Date.parse('2027-01-15T09:00:30+08:00'));
+    expect(relDiffs.some((d) => d.kind === 'release' && d.boardId === 'flashattn_v2')).toBe(true);
+    expect(relDiffs.filter((d) => d.kind === 'submit' && d.boardId === 'flashattn_v2')).toHaveLength(0);
   });
 });

@@ -37,12 +37,12 @@ export const MCP_TOOLS = [
   {
     name: 'ict_analyze_problem',
     title: '算子榜首战局与公开用例 tbest / est_hid',
-    desc: '总览全部算子的榜首归属与冠亚军分差；指定算子时返回 5 个公开用例的 tbest 持有者、前 10 名实测倍率与反推隐藏分 est_hid。',
+    desc: '总览全部算子的榜首归属、冠亚军分差与离群 tbest；指定算子时返回公开用例 tbest 持有者与前 10 名表现（第二批多用例支持按 caseBatch=1..5 分批查看）。',
   },
   {
     name: 'ict_recent_activity',
-    title: '近期刷分动态、藏分与 Probe 信号',
-    desc: '查询近 N 小时各题有效刷新与 150s 全量行为追踪流水（支持按 sandbag/probe/restore/hidden_gain 等信号筛选），并附带藏分回撤雷达。',
+    title: '近期刷分动态、藏分与放点信号',
+    desc: '查询近 N 小时各题有效刷新与 150s 全量行为追踪流水（支持按 sandbag/probe/restore/hidden_gain/case_drop/case_adapt 等信号筛选），并附带藏分回撤雷达。',
   },
   {
     name: 'ict_team_history',

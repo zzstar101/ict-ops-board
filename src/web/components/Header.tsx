@@ -6,7 +6,13 @@ import { useLive } from '../lib/live.tsx';
 import { cycleThemeMode, useThemeMode } from '../lib/theme.ts';
 import { cx } from './ui.tsx';
 
-export function Header({ onOpenActivity }: { onOpenActivity?: () => void }) {
+export function Header({
+  onOpenActivity,
+  onOpenRules,
+}: {
+  onOpenActivity?: () => void;
+  onOpenRules?: () => void;
+}) {
   const { data, error, isFetching, stream, lastCheckedAt, refresh } = useLive();
   const theme = useThemeMode();
   const alertCfg = alertConfigStore.use();
@@ -115,6 +121,17 @@ export function Header({ onOpenActivity }: { onOpenActivity?: () => void }) {
               </span>
             )}
           </button>
+
+          {onOpenRules && (
+            <button
+              type="button"
+              className="editorial-btn px-2 py-1 text-xs sm:px-2.5"
+              onClick={onOpenRules}
+              title="查看决赛两批赛程、第二批 5 次放点时间表与 13 条合规红线"
+            >
+              规则
+            </button>
+          )}
 
           <Link to="/mcp" className="editorial-btn px-2 py-1 text-xs sm:px-2.5" activeProps={{ 'aria-current': 'page' }}>
             <span className="num">MCP</span>

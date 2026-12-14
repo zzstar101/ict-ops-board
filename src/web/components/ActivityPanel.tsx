@@ -26,6 +26,8 @@ const SIGNAL_FILTERS: readonly { id: '' | ChangeSignal; label: string }[] = [
   { id: 'restore', label: '亮牌恢复' },
   { id: 'hidden_gain', label: '隐藏突破' },
   { id: 'visible_spike', label: '公开冲刺' },
+  { id: 'case_drop', label: '新点承压' },
+  { id: 'case_adapt', label: '新点适配' },
   { id: 'crown', label: '夺冠' },
   { id: 'pb', label: '刷新峰值' },
 ] as const;
@@ -387,40 +389,43 @@ export function ActivityPanel({
         <section className="editorial-panel overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rule)] px-4 py-2.5">
             <span className="text-xs font-semibold text-[var(--signal)]">
-              ● 破纪录与榜首快讯（{mergedEvents.length}）
+              ● 放点、破纪录与榜首快讯（{mergedEvents.length}）
             </span>
-            <span className="text-[11px] text-[var(--ink-3)]">tbest 纪录刷新与榜首易主</span>
+            <span className="text-[11px] text-[var(--ink-3)]">测试点扩容、tbest 纪录刷新与榜首易主</span>
           </div>
           <div className="divide-y divide-[var(--rule)]">
             {mergedEvents.map((c) => {
               const delta = c.prevScore != null ? c.score - c.prevScore : null;
+              const isRelease = c.kind === 'release';
               const isTbest = c.kind === 'tbest';
               const isCrown = c.kind === 'crown';
               return (
                 <div
                   key={c.id}
-                  onClick={() => (isTbest ? onPickProblem(c.boardId) : c.teamKey && onOpenTeamHistory(c.teamKey))}
+                  onClick={() => (isTbest || isRelease ? onPickProblem(c.boardId) : c.teamKey && onOpenTeamHistory(c.teamKey))}
                   className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs hover:bg-[var(--surface-hover)]"
                 >
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <span
                       className={
-                        isTbest
-                          ? 'rounded border border-[var(--gold-border)] bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--gold)]'
-                          : isCrown
-                            ? 'rounded border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--signal)]'
-                            : 'rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[11px] text-[var(--ink-2)]'
+                        isRelease
+                          ? 'rounded border border-[var(--pass)]/40 bg-[var(--pass-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--pass)]'
+                          : isTbest
+                            ? 'rounded border border-[var(--gold-border)] bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--gold)]'
+                            : isCrown
+                              ? 'rounded border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--signal)]'
+                              : 'rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[11px] text-[var(--ink-2)]'
                       }
                     >
-                      {isTbest ? '⚡ tbest' : isCrown ? '👑 易主' : c.boardTitle}
+                      {isRelease ? '📦 放点' : isTbest ? '⚡ tbest' : isCrown ? '👑 易主' : c.boardTitle}
                     </span>
                     <span className="truncate font-medium text-[var(--ink)]">{c.name}</span>
-                    {!isTbest && <span className="num text-[var(--ink-3)]">#{c.rank}</span>}
+                    {!isTbest && !isRelease && <span className="num text-[var(--ink-3)]">#{c.rank}</span>}
                     {c.detail && <span className="text-[11px] text-[var(--ink-2)]">· {c.detail}</span>}
                   </div>
                   <div className="num flex shrink-0 items-center gap-2">
-                    {!isTbest && <span className="font-semibold text-[var(--ink)]">{fmtScore(c.score)}</span>}
-                    {!isTbest && delta != null && Math.abs(delta) > 0.005 && (
+                    {!isTbest && !isRelease && <span className="font-semibold text-[var(--ink)]">{fmtScore(c.score)}</span>}
+                    {!isTbest && !isRelease && delta != null && Math.abs(delta) > 0.005 && (
                       <span className={delta > 0 ? 'font-semibold text-[var(--pass)]' : 'text-[var(--signal)]'}>
                         {delta > 0 ? `+${fmtScore(delta)}` : fmtScore(delta)}
                       </span>

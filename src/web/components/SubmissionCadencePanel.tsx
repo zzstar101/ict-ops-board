@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { cadenceFromHistoryPoints, fmtHourRange } from '../../shared/cadence.ts';
 import { fmtInt, fmtTime, TZ_OFFSET_MS } from '../../shared/format.ts';
+import { SCHEDULE_TIMELINE_MARKERS } from '../../shared/schedule.ts';
 import type { CadenceBucket, HourlyCadence, LoadTier, Snapshot, SubmissionCadence } from '../../shared/types.ts';
 import { fetchHistory } from '../lib/api.ts';
 import { cx } from './ui.tsx';
@@ -517,6 +518,10 @@ function TimelinePulseChart({
   const active = hoverIdx != null && buckets[hoverIdx] ? buckets[hoverIdx]! : buckets[buckets.length - 1]!;
   const activeMeta = LOAD_TIER_META[active.tier];
   const showDate = range !== '24h';
+  const tStart = buckets[0]!.at;
+  const tEnd = buckets[buckets.length - 1]!.endAt;
+  const tSpan = Math.max(1, tEnd - tStart);
+  const pulseMarkers = SCHEDULE_TIMELINE_MARKERS.filter((m) => m.at > tStart && m.at < tEnd);
 
   return (
     <div onMouseLeave={() => onHoverIdx(null)}>
@@ -546,6 +551,25 @@ function TimelinePulseChart({
           className="pointer-events-none absolute right-0 left-0 border-t border-dashed"
           style={{ bottom: `${busyBottomPct}%`, borderColor: 'color-mix(in srgb, var(--signal) 42%, transparent)' }}
         />
+        {pulseMarkers.map((m) => {
+          const leftPct = Math.min(97, Math.max(2, ((m.at - tStart) / tSpan) * 100));
+          const col = m.tone === 'signal' ? 'var(--signal)' : 'var(--gold)';
+          return (
+            <div
+              key={`${m.at}-${m.shortLabel}`}
+              className="pointer-events-none absolute top-0 bottom-0 z-10 border-l border-dashed"
+              style={{ left: `${leftPct}%`, borderColor: col }}
+              title={m.label}
+            >
+              <span
+                className="num absolute top-0 left-1 rounded bg-[var(--paper)]/90 px-1 text-[9px] font-semibold whitespace-nowrap"
+                style={{ color: col }}
+              >
+                {m.shortLabel}
+              </span>
+            </div>
+          );
+        })}
 
         {buckets.map((b, idx) => {
           const pct = Math.max(3, (b.rate / maxRate) * 100);

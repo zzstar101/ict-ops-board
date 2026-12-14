@@ -15,7 +15,7 @@ import { diffSnapshots } from '../shared/insights.ts';
 import type { HistoryPayload, HistoryPoint, OnlineInfo, OpsHealthStats, PersistedEvent, Snapshot, StreamHeartbeat } from '../shared/types.ts';
 import { createApi } from './app.ts';
 import { ChangeLedger, type SqlDriver } from './ledger.ts';
-import { errMsg, getSnapshot } from './upstream.ts';
+import { compactSnapshotForWire, errMsg, getSnapshot, INLINE_MAX_VISIBLE_CASES } from './upstream.ts';
 import { VisitStats, type KV } from './visits.ts';
 
 const PORT = Number(process.env.PORT || 8792);
@@ -85,6 +85,8 @@ let historyEvents: PersistedEvent[] = [];
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 function recordSnapshot(snap: Snapshot, now = Date.now()) {
+  ledger.enrichSnapshotDailySubs(snap, now, latest);
+  ledger.maybeArchiveBatch1(snap, now);
   const nextDigest = computeSnapshotDigest(snap);
   ledger.recordSubmissionTick(snap.contest.submissionCount, now);
   const nextPoint = extractHistoryPoint(snap, now);
@@ -132,7 +134,8 @@ async function tick() {
       }
     } else {
       latest = { ...snap, push: { intervalMs: PUSH_INTERVAL_MS, clients: clientCount() } };
-      latestGz = Bun.gzipSync(JSON.stringify(latest));
+      const wire = compactSnapshotForWire(latest, INLINE_MAX_VISIBLE_CASES);
+      latestGz = Bun.gzipSync(JSON.stringify(wire));
       if (clientCount() > 0) server.publish(TOPIC, latestGz);
     }
   } catch (err) {
@@ -146,13 +149,15 @@ const api = createApi({
   pushIntervalMs: PUSH_INTERVAL_MS,
   snapshot: async (_c, force) => {
     if (!force && latest && Date.now() - Date.parse(latest.generatedAt) < PUSH_INTERVAL_MS + 5_000) {
-      return { snap: latest, via: 'push' };
+      return { snap: compactSnapshotForWire(latest, INLINE_MAX_VISIBLE_CASES), via: 'push' };
     }
     const snap = await getSnapshot({ force });
     recordSnapshot(snap);
     latest = snap;
-    return { snap, via: 'upstream' };
+    return { snap: compactSnapshotForWire(snap, INLINE_MAX_VISIBLE_CASES), via: 'upstream' };
   },
+  problemBoard: async (_c, slug) => latest?.problems.find((p) => p.meta.slug === slug) ?? null,
+  batchArchive: async (_c, batchId) => ledger.getBatchArchive(batchId),
   history: async (): Promise<HistoryPayload> => {
     const now = Date.now();
     const archive = ledger.getMultiResHistoryPoints(now);
@@ -175,6 +180,7 @@ const api = createApi({
       latest = snap;
       return snap;
     },
+    getProblemBoard: async (slug) => latest?.problems.find((p) => p.meta.slug === slug) ?? null,
     getHistory: async (): Promise<HistoryPayload> => {
       const now = Date.now();
       const archive = ledger.getMultiResHistoryPoints(now);

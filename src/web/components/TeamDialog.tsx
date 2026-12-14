@@ -1,4 +1,4 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fmtInt, fmtRatio, fmtScore, fmtTime, fmtUs, timeAgo } from '../../shared/format.ts';
 import {
@@ -8,12 +8,13 @@ import {
   searchTotalRows,
   simulateTeamWhatIf,
 } from '../../shared/insights.ts';
-import type { ChangeSignal, Snapshot, TotalChangeRecord } from '../../shared/types.ts';
-import { fetchTeamHistory } from '../lib/api.ts';
+import { BATCH1_END_MS, dailyTeamQuotaForTime } from '../../shared/schedule.ts';
+import type { ChangeSignal, Snapshot, TestcaseMetric, TotalChangeRecord, VisibleTestcase } from '../../shared/types.ts';
+import { fetchProblemBoard, fetchTeamHistory } from '../lib/api.ts';
 import { useStars } from '../lib/stars.ts';
 import type { TeamPanel } from '../router.tsx';
 import { shortStatusLabel } from './ProblemBoardView.tsx';
-import { CrownPill, cx, DifficultyBadge, RankMark, SignalBadge, StarButton } from './ui.tsx';
+import { BatchBadge, CaseHeatmapStrip, CrownPill, cx, DifficultyBadge, RankMark, SignalBadge, StarButton } from './ui.tsx';
 
 export function TeamDialog({
   snap,
@@ -40,6 +41,7 @@ export function TeamDialog({
   const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [overrides, setOverrides] = useState<Record<string, number>>({});
+  const [unlockBatch1Sim, setUnlockBatch1Sim] = useState(false);
   const [pkQuery, setPkQuery] = useState('');
   const [pkSort, setPkSort] = useState<'diff' | 'name'>('diff');
   const [pkExpanded, setPkExpanded] = useState<string | null>(null);
@@ -48,6 +50,25 @@ export function TeamDialog({
 
   const { keys: starKeys, isStarred, toggle } = useStars();
   const diag = useMemo(() => diagnoseTeam(snap, teamKey), [snap, teamKey]);
+  const quota = dailyTeamQuotaForTime();
+  const batch1LockedByTime = Date.now() > BATCH1_END_MS;
+  const hasBatch1InSnap = useMemo(() => diag.items.some((x) => x.batch === 'first'), [diag.items]);
+  const isBatch1SimLocked = batch1LockedByTime && hasBatch1InSnap && !unlockBatch1Sim;
+
+  // 若展开的是多用例延迟加载题（casesDeferred），按需拉取完整逐用例明细
+  const activeDeferredSlug = useMemo(() => {
+    const target = panel === 'pk' ? pkExpanded : expandedSlug;
+    if (!target) return null;
+    const pb = snap.problems.find((p) => p.meta.slug === target);
+    return pb?.casesDeferred ? target : null;
+  }, [panel, pkExpanded, expandedSlug, snap.problems]);
+
+  const expandedBoardQuery = useQuery({
+    queryKey: ['ict-problem-board', activeDeferredSlug],
+    queryFn: () => fetchProblemBoard(activeDeferredSlug!),
+    enabled: Boolean(activeDeferredSlug),
+    staleTime: 25_000,
+  });
 
   const historyQuery = useInfiniteQuery({
     queryKey: ['ict-team-history', teamKey, histSlug],
@@ -99,6 +120,11 @@ export function TeamDialog({
 
   const { total, nextTier, syncDelta } = diag;
   const probCount = snap.problems.length;
+  const todaySubs = total?.todaySubs ?? mergedTeamHistory?.todaySubs ?? null;
+  const hasBothBatches = useMemo(
+    () => diag.items.some((x) => x.batch === 'first') && diag.items.some((x) => x.batch === 'second'),
+    [diag.items],
+  );
 
   // 统计队内成员分工（按有效提交题数倒序）
   const contributors = useMemo(() => {
@@ -204,6 +230,7 @@ export function TeamDialog({
   const applyPresetFillMissing = () => {
     const next: Record<string, number> = {};
     for (const item of diag.items) {
+      if (isBatch1SimLocked && item.batch === 'first') continue;
       if ((item.teamScore ?? 0) <= 0) next[item.slug] = 70;
     }
     setOverrides(next);
@@ -212,8 +239,10 @@ export function TeamDialog({
   const applyPresetTop10 = () => {
     const next: Record<string, number> = {};
     for (const pb of snap.problems) {
+      const diagItem = diag.items.find((x) => x.slug === pb.meta.slug);
+      if (isBatch1SimLocked && diagItem?.batch === 'first') continue;
       const top10 = pb.rows[9]?.score;
-      const cur = diag.items.find((x) => x.slug === pb.meta.slug)?.teamScore ?? 0;
+      const cur = diagItem?.teamScore ?? 0;
       if (top10 != null && top10 > cur) next[pb.meta.slug] = Math.round(top10 * 100) / 100;
     }
     setOverrides(next);
@@ -255,6 +284,21 @@ export function TeamDialog({
                 <div className="num mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--ink-3)]">
                   <span>{total.displayId != null ? `Team ID ${total.displayId}` : total.teamId}</span>
                   <span>· 累计提交 {fmtInt(total.submissionCount)} 次</span>
+                  {todaySubs != null && (
+                    <span
+                      className={cx(
+                        quota.sharedTeamCap && todaySubs >= 90
+                          ? 'font-semibold text-[var(--signal)]'
+                          : quota.sharedTeamCap && todaySubs >= 75
+                            ? 'font-medium text-[var(--gold)]'
+                            : 'text-[var(--ink-2)]',
+                      )}
+                      title={`北京时间今日已提交 ${todaySubs} 次（${quota.label}）`}
+                    >
+                      · 今日已交 {todaySubs}
+                      {quota.sharedTeamCap ? ` / ${quota.quota}` : ''} 次
+                    </span>
+                  )}
                   <span>
                     · 已通过 {total.passCount} / {probCount} 题
                     {total.attemptCount > total.passCount ? `（已尝 ${total.attemptCount}）` : ''}
@@ -366,7 +410,7 @@ export function TeamDialog({
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-2)]">
                       {probCount} 道算子逐题提分诊断
                     </h3>
-                    <span className="text-[11px] text-[var(--ink-3)]">· 点击行可展开 5 个公开用例耗时</span>
+                    <span className="text-[11px] text-[var(--ink-3)]">· 点击行可展开公开用例耗时</span>
                   </div>
                   <div className="inline-flex rounded-md border border-[var(--rule)] bg-[var(--surface-muted)] p-0.5 text-[11px]">
                     <button
@@ -396,9 +440,14 @@ export function TeamDialog({
                 <div className="divide-y divide-[var(--rule)] rounded-lg border border-[var(--rule)] md:hidden">
                   {rows.map((item) => {
                     const expanded = expandedSlug === item.slug;
-                    const canExpand = item.visibleTestcases.length > 0 && item.testcases.length > 0;
+                    const canExpand = item.visibleTestcases.length > 0 && (item.testcases.length > 0 || item.casesDeferred);
                     const estGap =
                       item.estHid != null && item.visibleEffPct != null ? item.estHid - item.visibleEffPct : null;
+                    const hydratedRow =
+                      expanded && item.casesDeferred && expandedBoardQuery.data?.meta.slug === item.slug
+                        ? expandedBoardQuery.data.rows.find((r) => r.teamKey === total.teamKey)
+                        : null;
+                    const detailCases = hydratedRow?.testcases ?? item.testcases;
                     return (
                       <div key={item.slug} className={cx(expanded && 'bg-[var(--surface-hover)]/60')}>
                         <div
@@ -478,40 +527,13 @@ export function TeamDialog({
 
                         {expanded && canExpand && (
                           <div className="border-t border-[var(--rule)] bg-[var(--paper)] px-3 py-2">
-                            <div className="grid grid-cols-2 gap-1.5">
-                              {item.visibleTestcases.map((tc, i) => {
-                                const m = item.testcases[i];
-                                const pass = isPassTestcase(m);
-                                const nearBest = pass && m?.ratio != null && m.ratio <= 1.05;
-                                return (
-                                  <div
-                                    key={tc.id}
-                                    className="num rounded border border-[var(--rule)] bg-[var(--surface)] px-2 py-1 text-[10.5px]"
-                                  >
-                                    <div className="flex items-center justify-between text-[var(--ink-3)]">
-                                      <span>C{tc.index}</span>
-                                      <span>best {fmtUs(tc.tbest)}</span>
-                                    </div>
-                                    <div className="mt-0.5 flex items-baseline justify-between">
-                                      <span className="font-semibold text-[var(--ink)]">
-                                        {pass ? fmtUs(m?.time) : shortStatusLabel(m?.status)}
-                                      </span>
-                                      <span
-                                        className={
-                                          nearBest
-                                            ? 'font-semibold text-[var(--pass)]'
-                                            : pass && m?.ratio != null && m.ratio >= 2
-                                              ? 'text-[var(--signal)]'
-                                              : 'text-[var(--ink-3)]'
-                                        }
-                                      >
-                                        {pass ? fmtRatio(m?.ratio) : '—'}
-                                      </span>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
+                            {item.casesDeferred && detailCases.length === 0 ? (
+                              <div className="py-2 text-center text-[11px] text-[var(--ink-3)]">
+                                {expandedBoardQuery.isLoading ? '正在加载全部公开用例耗时…' : '暂无逐用例明细'}
+                              </div>
+                            ) : (
+                              <TeamCaseGrid visibleTestcases={item.visibleTestcases} testcases={detailCases} compact />
+                            )}
                           </div>
                         )}
                       </div>
@@ -529,8 +551,8 @@ export function TeamDialog({
                         <th className="py-2 px-2 text-right">单题分 / 榜首分</th>
                         <th className="py-2 px-2 text-right">加权贡献</th>
                         <th className="py-2 px-2 text-right">追平榜首增量</th>
-                        <th className="py-2 px-2 text-right" title="反推隐藏 45 用例均分 est_hid = (50×得分 − 5×公开) / 45 及公开 5 用例均分">
-                          est_hid / 公开
+                        <th className="py-2 px-2 text-right" title="第一批展示反推隐藏分 est_hid 及公开均分；第二批展示近最优用例数、最慢短板与热力概览">
+                          est_hid / 用例概览
                         </th>
                         <th className="py-2 pl-2 text-right">更新时间</th>
                       </tr>
@@ -538,7 +560,12 @@ export function TeamDialog({
                     <tbody>
                       {rows.map((item) => {
                         const expanded = expandedSlug === item.slug;
-                        const canExpand = item.visibleTestcases.length > 0 && item.testcases.length > 0;
+                        const canExpand = item.visibleTestcases.length > 0 && (item.testcases.length > 0 || item.casesDeferred);
+                        const hydratedRow =
+                          expanded && item.casesDeferred && expandedBoardQuery.data?.meta.slug === item.slug
+                            ? expandedBoardQuery.data.rows.find((r) => r.teamKey === total.teamKey)
+                            : null;
+                        const detailCases = hydratedRow?.testcases ?? item.testcases;
                         return (
                           <Fragment key={item.slug}>
                             <tr
@@ -565,6 +592,7 @@ export function TeamDialog({
                                   >
                                     {item.title}
                                   </button>
+                                  {hasBothBatches && <BatchBadge batch={item.batch} />}
                                   {item.status && (
                                     <span className="num rounded border border-[var(--rule-strong)] bg-[var(--surface-muted)] px-1 text-[10px] text-[var(--ink-2)]">
                                       {shortStatusLabel(item.status)}
@@ -616,7 +644,20 @@ export function TeamDialog({
                                 )}
                               </td>
                               <td className="num py-2 px-2 text-right text-xs">
-                                {item.estHid != null || item.visibleEffPct != null ? (
+                                {item.scoringScope === 'visible_only' ? (
+                                  <div className="inline-flex flex-col items-end gap-0.5">
+                                    <div className="text-[11px]">
+                                      <span className="font-semibold text-[var(--pass)]">{item.summary.nearBestCount}</span>
+                                      <span className="text-[var(--ink-3)]">/{item.visibleTestcases.length}近优</span>
+                                      {item.summary.worstRatio != null && (
+                                        <span className="ml-1.5 text-[var(--ink-3)]">
+                                          最慢 {fmtRatio(item.summary.worstRatio)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <CaseHeatmapStrip heat={item.summary.heat} total={item.visibleTestcases.length} />
+                                  </div>
+                                ) : item.estHid != null || item.visibleEffPct != null ? (
                                   <div>
                                     <div className="font-semibold text-[var(--ink)]">
                                       {item.estHid != null ? fmtScore(item.estHid) : '—'}
@@ -651,40 +692,13 @@ export function TeamDialog({
                             {expanded && canExpand && (
                               <tr className="border-b border-[var(--rule)] bg-[var(--paper)]">
                                 <td colSpan={8} className="px-4 py-2.5">
-                                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                                    {item.visibleTestcases.map((tc, i) => {
-                                      const m = item.testcases[i];
-                                      const pass = isPassTestcase(m);
-                                      const nearBest = pass && m?.ratio != null && m.ratio <= 1.05;
-                                      return (
-                                        <div
-                                          key={tc.id}
-                                          className="num rounded border border-[var(--rule)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px]"
-                                        >
-                                          <div className="flex items-center justify-between text-[var(--ink-3)]">
-                                            <span>Case {tc.index}</span>
-                                            <span>best {fmtUs(tc.tbest)}</span>
-                                          </div>
-                                          <div className="mt-0.5 flex items-baseline justify-between">
-                                            <span className="font-semibold text-[var(--ink)]">
-                                              {pass ? fmtUs(m?.time) : shortStatusLabel(m?.status)}
-                                            </span>
-                                            <span
-                                              className={
-                                                nearBest
-                                                  ? 'font-semibold text-[var(--pass)]'
-                                                  : pass && m?.ratio != null && m.ratio >= 2
-                                                    ? 'text-[var(--signal)]'
-                                                    : 'text-[var(--ink-3)]'
-                                              }
-                                            >
-                                              {pass ? fmtRatio(m?.ratio) : '—'}
-                                            </span>
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
+                                  {item.casesDeferred && detailCases.length === 0 ? (
+                                    <div className="py-2 text-center text-xs text-[var(--ink-3)]">
+                                      {expandedBoardQuery.isLoading ? '正在按需加载全部公开用例耗时…' : '暂无逐用例明细'}
+                                    </div>
+                                  ) : (
+                                    <TeamCaseGrid visibleTestcases={item.visibleTestcases} testcases={detailCases} />
+                                  )}
                                 </td>
                               </tr>
                             )}
@@ -696,8 +710,9 @@ export function TeamDialog({
                 </div>
 
                 <p className="mt-3 text-[11px] leading-relaxed text-[var(--ink-3)]">
-                  「追平榜首增量」= (该题榜首分 − 本队当前分) × 难度系数 + 榜首奖励(10 × 难度)。因每道题按 50 个用例的全场最优{' '}
-                  <span className="num">tbest</span> 动态重算，若优化出更快的 <span className="num">tbest</span> 不仅本队涨分，还会同步压低同题对手分（双向收益）。
+                  「追平榜首增量」= (该题榜首分 − 本队当前分) × 难度系数 + 榜首奖励(10 × 难度)。每道题按各计分用例的全场最优{' '}
+                  <span className="num">tbest</span> 动态重算（第一批全 50 点实时判分；第二批仅已公开点实时判分），刷新{' '}
+                  <span className="num">tbest</span> 具备「本队涨分 + 压低对手分」的双向收益。
                 </p>
               </>
             )}
@@ -769,6 +784,17 @@ export function TeamDialog({
                     <button type="button" onClick={applyPresetTop10} className="editorial-btn px-2.5 py-1 text-xs">
                       弱项追平 Top 10
                     </button>
+                    {batch1LockedByTime && hasBatch1InSnap && (
+                      <button
+                        type="button"
+                        aria-pressed={!isBatch1SimLocked}
+                        onClick={() => setUnlockBatch1Sim((v) => !v)}
+                        className="editorial-btn px-2.5 py-1 text-xs"
+                        title="第一批已于 2026-12-28 23:59 封榜，默认锁定为只读底分；点击可临时解锁模拟"
+                      >
+                        {isBatch1SimLocked ? '🔒 一批已封榜锁定（点击解锁）' : '🔓 已解锁第一批'}
+                      </button>
+                    )}
                   </div>
                   {hasSimChanges && (
                     <button
@@ -788,18 +814,21 @@ export function TeamDialog({
                     const top10Score = pb?.rows[9]?.score ?? null;
                     const beatFirstScore = item.leaderScore != null ? Math.min(100, Math.round((item.leaderScore + 0.05) * 100) / 100) : 100;
                     const changed = Math.abs(simRow.newScore - simRow.oldScore) >= 0.01;
+                    const rowLocked = isBatch1SimLocked && item.batch === 'first';
                     return (
                       <div
                         key={item.slug}
                         className={cx(
                           'flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between',
                           changed && 'bg-[var(--signal-surface)]/70',
+                          rowLocked && 'opacity-65',
                         )}
                       >
                         <div className="min-w-0 sm:w-52">
                           <div className="flex items-center gap-1.5">
                             <span className="truncate text-[13px] font-medium text-[var(--ink)]">{item.title}</span>
                             <DifficultyBadge difficulty={item.difficulty} compact />
+                            {rowLocked && <span className="text-[10px] text-[var(--ink-3)]">🔒</span>}
                             {simRow.gainsCrown && (
                               <span className="num rounded bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--gold)]">
                                 👑 +{item.crownBonus}
@@ -818,19 +847,21 @@ export function TeamDialog({
                             min={0}
                             max={100}
                             step={0.5}
+                            disabled={rowLocked}
                             value={simRow.newScore}
                             onChange={(e) => setSimScore(item.slug, Number(e.target.value), simRow.oldScore)}
                             aria-label={`${item.title} 模拟得分`}
-                            className="h-1.5 flex-1 cursor-pointer accent-[var(--signal)]"
+                            className="h-1.5 flex-1 cursor-pointer accent-[var(--signal)] disabled:cursor-not-allowed"
                           />
                           <input
                             type="number"
                             min={0}
                             max={100}
                             step={0.5}
+                            disabled={rowLocked}
                             value={simRow.newScore}
                             onChange={(e) => setSimScore(item.slug, Number(e.target.value) || 0, simRow.oldScore)}
-                            className="editorial-input num w-18 px-2 py-1 text-right text-xs"
+                            className="editorial-input num w-18 px-2 py-1 text-right text-xs disabled:cursor-not-allowed"
                           />
                         </div>
 
@@ -838,16 +869,18 @@ export function TeamDialog({
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
+                              disabled={rowLocked}
                               onClick={() => setSimScore(item.slug, Math.min(100, simRow.newScore + 5), simRow.oldScore)}
-                              className="editorial-btn num px-1.5 py-0.5 text-[10.5px]"
+                              className="editorial-btn num px-1.5 py-0.5 text-[10.5px] disabled:cursor-not-allowed disabled:opacity-40"
                             >
                               +5
                             </button>
                             {top10Score != null && simRow.oldScore < top10Score && (
                               <button
                                 type="button"
+                                disabled={rowLocked}
                                 onClick={() => setSimScore(item.slug, top10Score, simRow.oldScore)}
-                                className="editorial-btn num px-1.5 py-0.5 text-[10.5px]"
+                                className="editorial-btn num px-1.5 py-0.5 text-[10.5px] disabled:cursor-not-allowed disabled:opacity-40"
                               >
                                 T10
                               </button>
@@ -855,8 +888,9 @@ export function TeamDialog({
                             {!item.isLeader && item.leaderScore != null && (
                               <button
                                 type="button"
+                                disabled={rowLocked}
                                 onClick={() => setSimScore(item.slug, beatFirstScore, simRow.oldScore)}
-                                className="editorial-btn num px-1.5 py-0.5 text-[10.5px]"
+                                className="editorial-btn num px-1.5 py-0.5 text-[10.5px] disabled:cursor-not-allowed disabled:opacity-40"
                                 title={`模拟得分 ${beatFirstScore} 反超当前第 1`}
                               >
                                 夺#1
@@ -989,6 +1023,22 @@ export function TeamDialog({
                         <div className="num mt-0.5 text-[11px] text-[var(--ink-2)]">
                           单题胜负 {comparison.winsA} 胜 · {comparison.ties} 平 · {comparison.winsB} 负
                         </div>
+                        {comparison.batchDiffs && (
+                          <div className="num mt-1 flex flex-wrap justify-center gap-2 text-[10.5px] text-[var(--ink-3)]">
+                            <span>
+                              一批{' '}
+                              <strong className={comparison.batchDiffs.first >= 0 ? 'text-[var(--pass)]' : 'text-[var(--signal)]'}>
+                                {comparison.batchDiffs.first > 0 ? `+${fmtScore(comparison.batchDiffs.first)}` : fmtScore(comparison.batchDiffs.first)}
+                              </strong>
+                            </span>
+                            <span>
+                              二批{' '}
+                              <strong className={comparison.batchDiffs.second >= 0 ? 'text-[var(--pass)]' : 'text-[var(--signal)]'}>
+                                {comparison.batchDiffs.second > 0 ? `+${fmtScore(comparison.batchDiffs.second)}` : fmtScore(comparison.batchDiffs.second)}
+                              </strong>
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="sm:text-right">
@@ -1010,7 +1060,7 @@ export function TeamDialog({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] text-[var(--ink-3)]">点击任意算子行可展开双方 5 个公开用例实测耗时并排对比</span>
+                      <span className="text-[11px] text-[var(--ink-3)]">点击任意算子行可展开双方公开用例实测耗时并排对比</span>
                       <div className="inline-flex rounded-md border border-[var(--rule)] bg-[var(--surface-muted)] p-0.5 text-[11px]">
                         <button
                           type="button"
@@ -1109,39 +1159,33 @@ export function TeamDialog({
 
                             {expanded && it.visibleTestcases.length > 0 && (
                               <div className="border-t border-[var(--rule)] bg-[var(--paper)] px-3 py-2">
-                                <div className="grid grid-cols-2 gap-1.5">
-                                  {it.visibleTestcases.map((tc, i) => {
-                                    const ma = it.testcasesA[i];
-                                    const mb = it.testcasesB[i];
-                                    const passA = isPassTestcase(ma);
-                                    const passB = isPassTestcase(mb);
-                                    const aFaster = passA && passB && ma!.time! < mb!.time! - 0.005;
-                                    const bFaster = passA && passB && mb!.time! < ma!.time! - 0.005;
+                                {(() => {
+                                  const hydratedBoard =
+                                    it.casesDeferred && expandedBoardQuery.data?.meta.slug === it.slug
+                                      ? expandedBoardQuery.data
+                                      : null;
+                                  const casesA = hydratedBoard
+                                    ? (hydratedBoard.rows.find((r) => r.teamKey === comparison.teamA.teamKey)?.testcases ?? [])
+                                    : it.testcasesA;
+                                  const casesB = hydratedBoard
+                                    ? (hydratedBoard.rows.find((r) => r.teamKey === comparison.teamB.teamKey)?.testcases ?? [])
+                                    : it.testcasesB;
+                                  if (it.casesDeferred && casesA.length === 0 && casesB.length === 0) {
                                     return (
-                                      <div
-                                        key={tc.id}
-                                        className="num rounded border border-[var(--rule)] bg-[var(--surface)] px-2 py-1 text-[10.5px]"
-                                      >
-                                        <div className="flex justify-between text-[var(--ink-3)]">
-                                          <span>C{tc.index}</span>
-                                          <span>best {fmtUs(tc.tbest)}</span>
-                                        </div>
-                                        <div className="mt-0.5 flex justify-between">
-                                          <span className="text-[var(--ink-3)]">左</span>
-                                          <span className={aFaster ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink)]'}>
-                                            {passA ? fmtUs(ma?.time) : shortStatusLabel(ma?.status)}
-                                          </span>
-                                        </div>
-                                        <div className="flex justify-between">
-                                          <span className="text-[var(--ink-3)]">右</span>
-                                          <span className={bFaster ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink)]'}>
-                                            {passB ? fmtUs(mb?.time) : shortStatusLabel(mb?.status)}
-                                          </span>
-                                        </div>
+                                      <div className="py-2 text-center text-[11px] text-[var(--ink-3)]">
+                                        {expandedBoardQuery.isLoading ? '正在加载双方全部公开用例耗时…' : '暂无逐用例明细'}
                                       </div>
                                     );
-                                  })}
-                                </div>
+                                  }
+                                  return (
+                                    <PkCaseGrid
+                                      visibleTestcases={it.visibleTestcases}
+                                      casesA={casesA}
+                                      casesB={casesB}
+                                      compact
+                                    />
+                                  );
+                                })()}
                               </div>
                             )}
                           </div>
@@ -1260,39 +1304,32 @@ export function TeamDialog({
                                 {expanded && it.visibleTestcases.length > 0 && (
                                   <tr className="border-b border-[var(--rule)] bg-[var(--paper)]">
                                     <td colSpan={6} className="px-4 py-2.5">
-                                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
-                                        {it.visibleTestcases.map((tc, i) => {
-                                          const ma = it.testcasesA[i];
-                                          const mb = it.testcasesB[i];
-                                          const passA = isPassTestcase(ma);
-                                          const passB = isPassTestcase(mb);
-                                          const aFaster = passA && passB && ma!.time! < mb!.time! - 0.005;
-                                          const bFaster = passA && passB && mb!.time! < ma!.time! - 0.005;
+                                      {(() => {
+                                        const hydratedBoard =
+                                          it.casesDeferred && expandedBoardQuery.data?.meta.slug === it.slug
+                                            ? expandedBoardQuery.data
+                                            : null;
+                                        const casesA = hydratedBoard
+                                          ? (hydratedBoard.rows.find((r) => r.teamKey === comparison.teamA.teamKey)?.testcases ?? [])
+                                          : it.testcasesA;
+                                        const casesB = hydratedBoard
+                                          ? (hydratedBoard.rows.find((r) => r.teamKey === comparison.teamB.teamKey)?.testcases ?? [])
+                                          : it.testcasesB;
+                                        if (it.casesDeferred && casesA.length === 0 && casesB.length === 0) {
                                           return (
-                                            <div
-                                              key={tc.id}
-                                              className="num rounded border border-[var(--rule)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px]"
-                                            >
-                                              <div className="flex justify-between text-[var(--ink-3)]">
-                                                <span>Case {tc.index}</span>
-                                                <span>best {fmtUs(tc.tbest)}</span>
-                                              </div>
-                                              <div className="mt-1 flex justify-between">
-                                                <span className="truncate text-[var(--ink-3)]">左</span>
-                                                <span className={aFaster ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink)]'}>
-                                                  {passA ? `${fmtUs(ma?.time)} (${fmtRatio(ma?.ratio)})` : shortStatusLabel(ma?.status)}
-                                                </span>
-                                              </div>
-                                              <div className="flex justify-between">
-                                                <span className="truncate text-[var(--ink-3)]">右</span>
-                                                <span className={bFaster ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink)]'}>
-                                                  {passB ? `${fmtUs(mb?.time)} (${fmtRatio(mb?.ratio)})` : shortStatusLabel(mb?.status)}
-                                                </span>
-                                              </div>
+                                            <div className="py-2 text-center text-xs text-[var(--ink-3)]">
+                                              {expandedBoardQuery.isLoading ? '正在按需加载双方全部公开用例耗时…' : '暂无逐用例明细'}
                                             </div>
                                           );
-                                        })}
-                                      </div>
+                                        }
+                                        return (
+                                          <PkCaseGrid
+                                            visibleTestcases={it.visibleTestcases}
+                                            casesA={casesA}
+                                            casesB={casesB}
+                                          />
+                                        );
+                                      })()}
                                     </td>
                                   </tr>
                                 )}
@@ -1508,6 +1545,8 @@ function TeamHistoryTab({
               ['restore', '亮牌恢复'],
               ['hidden_gain', '隐藏突破'],
               ['visible_spike', '公开冲刺'],
+              ['case_drop', '新点承压'],
+              ['case_adapt', '新点适配'],
               ['pb', '刷新峰值'],
             ] as const
           ).map(([id, lbl]) => (
@@ -1604,7 +1643,10 @@ function TeamHistoryTab({
                     )}
                     {validCases.length > 0 && (
                       <span>
-                        公开: {c.casesUs.map((t) => (t != null ? fmtUs(t).replace(' μs', '') : '—')).join(' / ')} μs
+                        公开:{' '}
+                        {c.casesUs.length <= 6
+                          ? `${c.casesUs.map((t) => (t != null ? fmtUs(t).replace(' μs', '') : '—')).join(' / ')} μs`
+                          : `${validCases.length}/${c.casesUs.length} 过 · 均 ${fmtUs(validCases.reduce((s, x) => s + x, 0) / validCases.length)}`}
                       </span>
                     )}
                   </div>
@@ -1681,6 +1723,212 @@ function TeamTotalSparkline({ changes }: { changes: TotalChangeRecord[] }) {
       <div className="num flex justify-between text-[10px] text-[var(--ink-3)]">
         <span>{fmtTime(t0)}</span>
         <span>{fmtTime(t1)}</span>
+      </div>
+    </div>
+  );
+}
+
+/** 队伍诊断展开用例网格：≤5 用例直出；>5 用例自动提供分批筛选（每 10 点一波）与按最慢倍率找短板排序 */
+function TeamCaseGrid({
+  visibleTestcases,
+  testcases,
+  compact = false,
+}: {
+  visibleTestcases: VisibleTestcase[];
+  testcases: TestcaseMetric[];
+  compact?: boolean;
+}) {
+  const [wave, setWave] = useState<'all' | number>('all');
+  const [sortWorst, setSortWorst] = useState(false);
+  const multi = visibleTestcases.length > 5;
+  const totalWaves = Math.ceil(visibleTestcases.length / 10);
+
+  const pairs = useMemo(() => {
+    const start = typeof wave === 'number' ? (wave - 1) * 10 : 0;
+    const end = typeof wave === 'number' ? Math.min(visibleTestcases.length, wave * 10) : visibleTestcases.length;
+    const list = [];
+    for (let i = start; i < end; i++) {
+      list.push({ tc: visibleTestcases[i]!, m: testcases[i] });
+    }
+    if (sortWorst) {
+      list.sort((a, b) => {
+        const ra = isPassTestcase(a.m) ? (a.m!.ratio ?? 0) : Number.POSITIVE_INFINITY;
+        const rb = isPassTestcase(b.m) ? (b.m!.ratio ?? 0) : Number.POSITIVE_INFINITY;
+        return rb - ra || a.tc.index - b.tc.index;
+      });
+    }
+    return list;
+  }, [visibleTestcases, testcases, wave, sortWorst]);
+
+  return (
+    <div className="space-y-2">
+      {multi && (
+        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
+          <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5">
+            <button
+              type="button"
+              aria-pressed={wave === 'all'}
+              onClick={() => setWave('all')}
+              className="editorial-btn num shrink-0 px-2 py-0.5 text-[10.5px]"
+            >
+              全部 ({visibleTestcases.length})
+            </button>
+            {Array.from({ length: totalWaves }, (_, i) => {
+              const w = i + 1;
+              return (
+                <button
+                  key={w}
+                  type="button"
+                  aria-pressed={wave === w}
+                  onClick={() => setWave(w)}
+                  className="editorial-btn num shrink-0 px-2 py-0.5 text-[10.5px]"
+                >
+                  C{i * 10 + 1}–{Math.min(visibleTestcases.length, w * 10)}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            aria-pressed={sortWorst}
+            onClick={() => setSortWorst((v) => !v)}
+            className="editorial-btn shrink-0 px-2 py-0.5 text-[10.5px]"
+          >
+            {sortWorst ? '✓ 按最慢短板排序' : '按最慢短板找弱项'}
+          </button>
+        </div>
+      )}
+      <div className={cx('grid gap-1.5', compact ? 'grid-cols-2' : 'grid-cols-2 gap-2 sm:grid-cols-5')}>
+        {pairs.map(({ tc, m }) => {
+          const pass = isPassTestcase(m);
+          const nearBest = pass && m?.ratio != null && m.ratio <= 1.05;
+          return (
+            <div
+              key={tc.id}
+              className={cx(
+                'num rounded border border-[var(--rule)] bg-[var(--surface)]',
+                compact ? 'px-2 py-1 text-[10.5px]' : 'px-2.5 py-1.5 text-[11px]',
+              )}
+            >
+              <div className="flex items-center justify-between text-[var(--ink-3)]">
+                <span>{compact ? `C${tc.index}` : `Case ${tc.index}`}</span>
+                <span>best {fmtUs(tc.tbest)}</span>
+              </div>
+              <div className="mt-0.5 flex items-baseline justify-between">
+                <span className="font-semibold text-[var(--ink)]">
+                  {pass ? fmtUs(m?.time) : shortStatusLabel(m?.status)}
+                </span>
+                <span
+                  className={
+                    nearBest
+                      ? 'font-semibold text-[var(--pass)]'
+                      : pass && m?.ratio != null && m.ratio >= 2
+                        ? 'text-[var(--signal)]'
+                        : 'text-[var(--ink-3)]'
+                  }
+                >
+                  {pass ? fmtRatio(m?.ratio) : '—'}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** 队伍 PK 展开用例对比网格（自适应 5..50 用例分批切换） */
+function PkCaseGrid({
+  visibleTestcases,
+  casesA,
+  casesB,
+  compact = false,
+}: {
+  visibleTestcases: VisibleTestcase[];
+  casesA: TestcaseMetric[];
+  casesB: TestcaseMetric[];
+  compact?: boolean;
+}) {
+  const [wave, setWave] = useState<'all' | number>(visibleTestcases.length > 10 ? 1 : 'all');
+  const multi = visibleTestcases.length > 5;
+  const totalWaves = Math.ceil(visibleTestcases.length / 10);
+  const start = typeof wave === 'number' ? (wave - 1) * 10 : 0;
+  const end = typeof wave === 'number' ? Math.min(visibleTestcases.length, wave * 10) : visibleTestcases.length;
+  const slice = visibleTestcases.slice(start, end);
+
+  return (
+    <div className="space-y-2">
+      {multi && (
+        <div className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5 text-[10.5px]">
+          <button
+            type="button"
+            aria-pressed={wave === 'all'}
+            onClick={() => setWave('all')}
+            className="editorial-btn num shrink-0 px-2 py-0.5 text-[10.5px]"
+          >
+            全部 ({visibleTestcases.length})
+          </button>
+          {Array.from({ length: totalWaves }, (_, i) => {
+            const w = i + 1;
+            return (
+              <button
+                key={w}
+                type="button"
+                aria-pressed={wave === w}
+                onClick={() => setWave(w)}
+                className="editorial-btn num shrink-0 px-2 py-0.5 text-[10.5px]"
+              >
+                C{i * 10 + 1}–{Math.min(visibleTestcases.length, w * 10)}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className={cx('grid gap-1.5', compact ? 'grid-cols-2' : 'grid-cols-1 gap-2 sm:grid-cols-5')}>
+        {slice.map((tc, offset) => {
+          const i = start + offset;
+          const ma = casesA[i];
+          const mb = casesB[i];
+          const passA = isPassTestcase(ma);
+          const passB = isPassTestcase(mb);
+          const aFaster = passA && passB && ma!.time! < mb!.time! - 0.005;
+          const bFaster = passA && passB && mb!.time! < ma!.time! - 0.005;
+          return (
+            <div
+              key={tc.id}
+              className={cx(
+                'num rounded border border-[var(--rule)] bg-[var(--surface)]',
+                compact ? 'px-2 py-1 text-[10.5px]' : 'px-2.5 py-1.5 text-[11px]',
+              )}
+            >
+              <div className="flex justify-between text-[var(--ink-3)]">
+                <span>{compact ? `C${tc.index}` : `Case ${tc.index}`}</span>
+                <span>best {fmtUs(tc.tbest)}</span>
+              </div>
+              <div className="mt-0.5 flex justify-between">
+                <span className="truncate text-[var(--ink-3)]">左</span>
+                <span className={aFaster ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink)]'}>
+                  {passA
+                    ? compact
+                      ? fmtUs(ma?.time)
+                      : `${fmtUs(ma?.time)} (${fmtRatio(ma?.ratio)})`
+                    : shortStatusLabel(ma?.status)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="truncate text-[var(--ink-3)]">右</span>
+                <span className={bFaster ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink)]'}>
+                  {passB
+                    ? compact
+                      ? fmtUs(mb?.time)
+                      : `${fmtUs(mb?.time)} (${fmtRatio(mb?.ratio)})`
+                    : shortStatusLabel(mb?.status)}
+                </span>
+              </div>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

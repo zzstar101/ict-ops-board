@@ -1,7 +1,60 @@
 import type { ReactNode } from 'react';
-import type { ChangeSignal } from '../../shared/types.ts';
+import type { ChangeSignal, ProblemBatch } from '../../shared/types.ts';
 
 export const cx = (...xs: (string | false | null | undefined)[]) => xs.filter(Boolean).join(' ');
+
+export function BatchBadge({ batch }: { batch: ProblemBatch }) {
+  return (
+    <span
+      className={cx(
+        'num inline-flex items-center rounded border px-1 py-0.5 text-[9.5px] font-medium leading-none',
+        batch === 'second'
+          ? 'border-[var(--signal-border)] bg-[var(--signal-surface)] text-[var(--signal)]'
+          : 'border-[var(--rule)] bg-[var(--paper)] text-[var(--ink-3)]',
+      )}
+    >
+      {batch === 'second' ? '二批' : '一批'}
+    </span>
+  );
+}
+
+/** 紧凑逐用例热力条（适用于第二批 10..50 公开用例；每 10 个用例之间留小间距方便按批观察） */
+export function CaseHeatmapStrip({
+  heat,
+  total,
+}: {
+  heat: string | undefined;
+  total: number;
+}) {
+  if (!heat) return <span className="text-[11px] text-[var(--ink-3)]">—</span>;
+  const len = Math.max(heat.length, total);
+  const chars = heat.padEnd(len, '0').split('');
+  const colorOf = (ch: string) => {
+    if (ch === '1') return 'bg-[var(--pass)]';
+    if (ch === '2') return 'bg-[var(--ink)]/55';
+    if (ch === '3') return 'bg-[var(--gold)]';
+    if (ch === '4') return 'bg-[var(--signal)]';
+    return 'bg-[var(--rule)]';
+  };
+  return (
+    <div
+      className="inline-flex items-center gap-[1.5px]"
+      title={`共 ${len} 个公开用例：绿 ≤1.05× · 灰 ≤1.3× · 黄 ≤2.0× · 红 >2.0× · 浅灰 未过`}
+    >
+      {chars.map((ch, i) => (
+        <span
+          key={i}
+          className={cx(
+            'inline-block h-3 rounded-[1px]',
+            len > 30 ? 'w-[3px]' : len > 15 ? 'w-[4px]' : 'w-[6px]',
+            i > 0 && i % 10 === 0 && 'ml-[3px]',
+            colorOf(ch),
+          )}
+        />
+      ))}
+    </div>
+  );
+}
 
 export function DifficultyBadge({ difficulty, compact = false }: { difficulty: number; compact?: boolean }) {
   const tone =
@@ -112,6 +165,14 @@ export const SIGNAL_META: Record<ChangeSignal, { label: string; tone: string }> 
   visible_spike: {
     label: '公开冲刺',
     tone: 'border-[var(--rule-strong)] bg-[var(--surface-muted)] text-[var(--ink)] font-medium',
+  },
+  case_drop: {
+    label: '新点承压',
+    tone: 'border-[var(--gold-border)] bg-[var(--gold-soft)] text-[var(--gold)] font-semibold',
+  },
+  case_adapt: {
+    label: '新点适配',
+    tone: 'border-transparent bg-[var(--pass-soft)] text-[var(--pass)] font-semibold',
   },
   pb: {
     label: '刷新峰值',

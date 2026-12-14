@@ -51,7 +51,7 @@ export function McpPage() {
           <div className="kicker">STREAMABLE HTTP · READ-ONLY · NO API KEY</div>
           <h1 className="mt-2 text-2xl font-semibold tracking-tight text-[var(--ink)]">用 AI 直接查询 ICT 算子赛实时榜单</h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--ink-2)]">
-            公开只读、免登录的 Streamable HTTP MCP 服务，适用于 Claude Code、Codex、Cursor 等客户端。可直接查询总榜、10 道 Ascend C 算子单题榜、5 个公开用例耗时 vs 全场最优 <span className="num">tbest</span>，以及指定队伍的逐题提分空间诊断。
+            公开只读、免登录的 Streamable HTTP MCP 服务，适用于 Claude Code、Codex、Cursor 等客户端。可直接查询总榜、全部 Ascend C 算子单题榜（兼容第一批 5 公开用例反推 <span className="num">est_hid</span> 与第二批 10→50 分批公开用例分波次分析）、全场最优 <span className="num">tbest</span>、今日提交配额消耗，以及指定队伍的逐题提分空间诊断。
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <code className="num rounded-md border border-[var(--rule)] bg-[var(--surface)] px-3 py-1.5 text-xs text-[var(--ink)]">
@@ -126,9 +126,9 @@ export function McpPage() {
         <section className="editorial-panel p-4">
           <h2 className="text-sm font-semibold text-[var(--ink)]">可以这样问 AI</h2>
           <ul className="mt-2.5 list-disc space-y-1.5 pl-5 text-xs leading-relaxed text-[var(--ink-2)]">
-            <li>「帮我查一下 <code className="num text-[var(--ink)]">bakubaku</code> 和 <code className="num text-[var(--ink)]">花花公子</code> 目前在 10 道算子题上的差距，哪道题最适合追分？」</li>
-            <li>「列出当前 10 道算子的榜首归属，哪道权重 ×3 的题冠亚军分差最小？」</li>
-            <li>「看看 <code className="num text-[var(--ink)]">ConcatD</code> 前 5 名在 5 个公开用例上的实测耗时与 tbest 倍率。」</li>
+            <li>「帮我查一下 <code className="num text-[var(--ink)]">bakubaku</code> 和 <code className="num text-[var(--ink)]">花花公子</code> 目前在各道算子题上的差距，哪道题最适合追分？」</li>
+            <li>「列出当前全部算子的榜首归属与赛程放点进度，哪道权重 ×3 的题冠亚军分差最小？」</li>
+            <li>「看看 <code className="num text-[var(--ink)]">ConcatD</code> 前 5 名在公开用例上的实测耗时与 tbest 倍率。」</li>
             <li>「总榜前 50 名的分数线是多少？目前有多少支队伍已经全通？」</li>
             <li>「过去 6 小时有哪些队伍在藏分回撤（sandbag）或做 Probe 探测？把 <code className="num text-[var(--ink)]">bakubaku</code> 最近的逐题变动历史列出来。」</li>
           </ul>

@@ -9,10 +9,12 @@ export function HeroStrip({
   snap,
   onOpenTeam,
   onOpenCadence,
+  onOpenRules,
 }: {
   snap: Snapshot;
   onOpenTeam: (key: string) => void;
   onOpenCadence?: () => void;
+  onOpenRules?: () => void;
 }) {
   const now = useNow(60_000);
   const { cadence } = useSubmissionCadence(snap);
@@ -34,7 +36,18 @@ export function HeroStrip({
           </div>
           <div className="num flex items-center gap-2.5 text-[11px] text-[var(--ink-3)] sm:gap-3 sm:text-[11.5px]">
             <span className="hidden sm:inline">总权重 ×{totalWeight} + 榜首奖 +{totalWeight * 10}</span>
-            {contest.dailyLimit != null && <span className="hidden md:inline">每日上限 {contest.dailyLimit} 次</span>}
+            <span className="hidden md:inline" title={prog.dailyLimitLabel}>
+              {prog.dailyLimitShort}
+            </span>
+            {onOpenRules && (
+              <button
+                type="button"
+                onClick={onOpenRules}
+                className="cursor-pointer underline decoration-[var(--rule-strong)] underline-offset-4 transition-colors hover:text-[var(--signal)]"
+              >
+                规则与放点日程
+              </button>
+            )}
             <a
               href={contest.sourceUrl}
               target="_blank"
@@ -54,11 +67,26 @@ export function HeroStrip({
             <p className="mt-1 hidden text-xs text-[var(--ink-2)] sm:block">
               总分 = <span className="num text-[var(--ink)]">Σ(难度系数 × 单题得分) + Σ(单题第 1 名 × 10 × 难度)</span> · 单题分随各用例全场最优 <span className="num text-[var(--ink)]">tbest</span> 动态重算
             </p>
-            <p className="mt-0.5 text-[10.5px] text-[var(--ink-3)] sm:mt-1 sm:text-[11px]">{operatorBatchScheduleLabel()}</p>
+            <p className="mt-0.5 text-[10.5px] text-[var(--ink-3)] sm:mt-1 sm:text-[11px]">
+              {operatorBatchScheduleLabel()}
+              {prog.phase === 'batch2' && prog.nextBatch2Wave && prog.nextWaveRemainLabel && (
+                <span className="num ml-2 text-[var(--ink-2)]">
+                  · 下批放点（→{prog.nextBatch2Wave.cumulative}/50）还有{' '}
+                  <strong className={prog.nextBatch2Wave.isFinalRush ? 'text-[var(--signal)]' : 'text-[var(--ink)]'}>
+                    {prog.nextWaveRemainLabel}
+                  </strong>
+                </span>
+              )}
+              {prog.isFinal30MinWindow && (
+                <span className="num ml-2 font-semibold text-[var(--signal)]">
+                  · ⚠ 终局 50/50 全公开，距 18:00 截榜仅剩 {prog.milestoneRemainLabel}
+                </span>
+              )}
+            </p>
           </div>
           <div
-            className="w-full sm:w-64"
-            title={`总决赛进度 ${prog.overallPct.toFixed(0)}%（总剩余 ${prog.overallRemainDays} 天，终榜截至 ${fmtFullTime(contest.endTime).slice(0, 10)}）`}
+            className="w-full sm:w-72"
+            title={`总决赛进度 ${prog.overallPct.toFixed(0)}%（总剩余 ${prog.overallRemainDays} 天，终榜截至 2027-03-04 18:00；${prog.dailyLimitLabel}）`}
           >
             <div className="num flex items-center justify-between text-[11px]">
               <span className="font-medium text-[var(--ink)]">
@@ -68,38 +96,47 @@ export function HeroStrip({
                   <>
                     {prog.milestoneLabel}{' '}
                     <strong className={prog.milestoneRemainDays <= 21 ? 'text-[var(--signal)]' : 'text-[var(--ink)]'}>
-                      {prog.milestoneRemainDays} 天
+                      {prog.milestoneRemainLabel}
                     </strong>
                   </>
                 )}
               </span>
-              <span className="text-[var(--ink-3)]">{prog.phaseLabel}</span>
+              <span className={prog.isFinal30MinWindow ? 'font-semibold text-[var(--signal)]' : 'text-[var(--ink-3)]'}>
+                {prog.phaseLabel}
+              </span>
             </div>
             <div className="relative mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
               <div
                 className="h-full bg-[var(--signal)] transition-all"
                 style={{ width: `${Math.min(100, Math.max(2, prog.overallPct))}%` }}
               />
-              {/* 第一批截榜与第二批开题刻度 */}
+              {/* 第一批截榜与第二批 5 次放点刻度 */}
               {prog.batch1EndPct > 2 && prog.batch1EndPct < 98 && (
                 <span
-                  className="absolute top-0 bottom-0 w-[1.5px] bg-[var(--ink)]/55"
+                  className="absolute top-0 bottom-0 w-[1.5px] bg-[var(--ink)]/60"
                   style={{ left: `${prog.batch1EndPct}%` }}
-                  title="第一批截至 2026-12-28"
+                  title="第一批截榜 2026-12-28 23:59"
                 />
               )}
-              {prog.batch2StartPct > 2 && prog.batch2StartPct < 98 && (
-                <span
-                  className="absolute top-0 bottom-0 w-[1.5px] bg-[var(--gold)]/70"
-                  style={{ left: `${prog.batch2StartPct}%` }}
-                  title="第二批开题 2027-01-05"
-                />
+              {prog.batch2ReleaseTicks.map((tick) =>
+                tick.pct > 2 && tick.pct < 99.5 ? (
+                  <span
+                    key={tick.wave}
+                    className={
+                      tick.isFinalRush
+                        ? 'absolute top-0 bottom-0 w-[2px] bg-[var(--signal)]'
+                        : 'absolute top-0 bottom-0 w-[1.5px] bg-[var(--gold)]/80'
+                    }
+                    style={{ left: `${tick.pct}%` }}
+                    title={`第二批第 ${tick.wave} 波放点：${tick.dateLabel}（累计公开 ${tick.cumulative}/50 用例）`}
+                  />
+                ) : null,
               )}
             </div>
             <div className="num mt-1 flex justify-between text-[10px] text-[var(--ink-3)]">
               <span>{fmtFullTime(contest.startTime).slice(0, 10)}</span>
               <span className="text-[var(--ink-2)]">一批 12-28</span>
-              <span>{fmtFullTime(contest.endTime).slice(0, 10)}</span>
+              <span>2027-03-04 18:00</span>
             </div>
           </div>
         </div>

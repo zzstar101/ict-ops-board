@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 import { csvFilename, totalRowsToCsv } from '../../shared/csv.ts';
 import { fmtInt, fmtScore, timeAgo, toMs } from '../../shared/format.ts';
-import { searchTotalRows, type SandbagSuspectTeam } from '../../shared/insights.ts';
-import type { ProblemBoard, Snapshot, TotalRow } from '../../shared/types.ts';
+import { problemBatchOf, searchTotalRows, type SandbagSuspectTeam } from '../../shared/insights.ts';
+import { dailyTeamQuotaForTime } from '../../shared/schedule.ts';
+import type { ProblemBatch, ProblemBoard, Snapshot, TotalRow } from '../../shared/types.ts';
 import { downloadCsv, hit } from '../lib/api.ts';
 import { CHANGE_TTL_MS, changesStore } from '../lib/live.tsx';
 import { useStars } from '../lib/stars.ts';
@@ -12,6 +13,7 @@ import { CrownPill, cx, EmptyState, RankMark, StarButton } from './ui.tsx';
 
 export type TotalSortKey = 'score' | 'weighted' | 'pass' | 'subs' | 'recent' | `op:${string}`;
 export type ViewMode = 'spark' | 'matrix';
+type BatchScope = 'all' | ProblemBatch;
 
 export function TotalBoardTable({
   snap,
@@ -41,9 +43,20 @@ export function TotalBoardTable({
   const [sortKey, setSortKey] = useState<TotalSortKey>('score');
   const [sortAsc, setSortAsc] = useState(false);
   const [limit, setLimit] = useState(120);
+  const [batchScope, setBatchScope] = useState<BatchScope>('all');
   const { set: starSet, toggle } = useStars();
   const changes = changesStore.use();
-  const probCount = snap.problems.length;
+  const quota = dailyTeamQuotaForTime();
+
+  const firstProblems = useMemo(() => snap.problems.filter((p) => problemBatchOf(p.meta) === 'first'), [snap.problems]);
+  const secondProblems = useMemo(() => snap.problems.filter((p) => problemBatchOf(p.meta) === 'second'), [snap.problems]);
+  const hasBothBatches = firstProblems.length > 0 && secondProblems.length > 0;
+  const activeScope: BatchScope = hasBothBatches ? batchScope : 'all';
+  const visibleProblems = useMemo(
+    () => (activeScope === 'first' ? firstProblems : activeScope === 'second' ? secondProblems : snap.problems),
+    [activeScope, firstProblems, secondProblems, snap.problems],
+  );
+  const probCount = visibleProblems.length;
 
   const suspectMap = useMemo(
     () => new Map(sandbagSuspects.map((s) => [s.team.teamKey, s])),
@@ -88,8 +101,12 @@ export function TotalBoardTable({
 
   const filtered = useMemo(() => {
     let rows = searchTotalRows(snap.total.rows, query);
-    if (filter === 'full') rows = rows.filter((r) => probCount > 0 && r.passCount >= probCount);
-    else if (filter === 'leaders') rows = rows.filter((r) => r.leaderCount > 0);
+    if (filter === 'full') {
+      rows = rows.filter((r) => {
+        if (activeScope === 'all') return snap.problems.length > 0 && r.passCount >= snap.problems.length;
+        return visibleProblems.length > 0 && visibleProblems.every((p) => (r.problems[p.meta.slug]?.score ?? 0) > 0);
+      });
+    } else if (filter === 'leaders') rows = rows.filter((r) => r.leaderCount > 0);
     else if (filter === 'sandbag') rows = rows.filter((r) => suspectMap.has(r.teamKey));
     else if (filter === 'starred') rows = rows.filter((r) => starSet.has(r.teamKey));
 
@@ -119,7 +136,7 @@ export function TotalBoardTable({
       return a.rank - b.rank;
     });
     return sorted;
-  }, [snap.total.rows, probCount, query, filter, starSet, suspectMap, sortKey, sortAsc]);
+  }, [snap.total.rows, snap.problems.length, visibleProblems, activeScope, query, filter, starSet, suspectMap, sortKey, sortAsc]);
 
   const shown = filtered.slice(0, limit);
   const topScore = snap.total.rows[0]?.score ?? 0;
@@ -175,6 +192,29 @@ export function TotalBoardTable({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
+          {hasBothBatches && (
+            <div className="inline-flex rounded-lg border border-[var(--rule)] bg-[var(--surface-muted)] p-0.5 text-xs">
+              {(
+                [
+                  ['all', `全部 (${snap.problems.length})`],
+                  ['first', `第一批 (${firstProblems.length})`],
+                  ['second', `第二批 (${secondProblems.length})`],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setBatchScope(k)}
+                  className={cx(
+                    'cursor-pointer rounded-md px-2 py-1 font-medium transition-colors',
+                    activeScope === k ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs' : 'text-[var(--ink-2)] hover:text-[var(--ink)]',
+                  )}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="inline-flex rounded-lg border border-[var(--rule)] bg-[var(--surface-muted)] p-0.5 text-xs">
             <button
               type="button"
@@ -341,12 +381,23 @@ export function TotalBoardTable({
                       </div>
 
                       <div className="mt-1.5 flex items-center justify-between gap-2 pl-7">
-                        <Sparkbar row={r} problems={snap.problems} />
+                        <Sparkbar row={r} problems={visibleProblems} />
                         <div className="num flex shrink-0 items-center gap-2 text-[11px] text-[var(--ink-3)]">
-                          <span className={probCount > 0 && r.passCount >= probCount ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink-2)]'}>
-                            {r.passCount}/{probCount}
+                          <span className={snap.problems.length > 0 && r.passCount >= snap.problems.length ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink-2)]'}>
+                            {r.passCount}/{snap.problems.length}
                           </span>
-                          <span>{fmtInt(r.submissionCount)}提</span>
+                          <span>
+                            {fmtInt(r.submissionCount)}提
+                            {r.todaySubs != null && r.todaySubs > 0 && (
+                              <span
+                                className={
+                                  quota.sharedTeamCap && r.todaySubs >= 85 ? 'ml-0.5 font-semibold text-[var(--signal)]' : 'ml-0.5 text-[var(--ink-2)]'
+                                }
+                              >
+                                (+{r.todaySubs})
+                              </span>
+                            )}
+                          </span>
                           {r.latestSubmitAt && <span>{timeAgo(r.latestSubmitAt)}</span>}
                         </div>
                       </div>
@@ -463,20 +514,40 @@ export function TotalBoardTable({
                           )}
                         </td>
                         <td className="py-2.5 px-3">
-                          <Sparkbar row={r} problems={snap.problems} />
+                          <Sparkbar row={r} problems={visibleProblems} />
                         </td>
                         <td
                           className="num py-2.5 px-2 text-right"
                           title={r.attemptCount > r.passCount ? `已通过 ${r.passCount} 题 · 已尝试 ${r.attemptCount} 题` : undefined}
                         >
-                          <span className={probCount > 0 && r.passCount >= probCount ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink-2)]'}>
-                            {r.passCount}/{probCount}
+                          <span className={snap.problems.length > 0 && r.passCount >= snap.problems.length ? 'font-semibold text-[var(--pass)]' : 'text-[var(--ink-2)]'}>
+                            {r.passCount}/{snap.problems.length}
                           </span>
                           {r.attemptCount > r.passCount && (
                             <div className="text-[10px] text-[var(--ink-3)]">尝 {r.attemptCount}</div>
                           )}
                         </td>
-                        <td className="num py-2.5 px-2 text-right text-xs text-[var(--ink-2)]">{fmtInt(r.submissionCount)}</td>
+                        <td
+                          className="num py-2.5 px-2 text-right text-xs text-[var(--ink-2)]"
+                          title={r.todaySubs != null ? `北京时间今日已提交 ${r.todaySubs} 次（${quota.label}）` : undefined}
+                        >
+                          <div>{fmtInt(r.submissionCount)}</div>
+                          {r.todaySubs != null && r.todaySubs > 0 && (
+                            <div
+                              className={cx(
+                                'text-[10px]',
+                                quota.sharedTeamCap && r.todaySubs >= 90
+                                  ? 'font-semibold text-[var(--signal)]'
+                                  : quota.sharedTeamCap && r.todaySubs >= 75
+                                    ? 'text-[var(--gold)]'
+                                    : 'text-[var(--ink-3)]',
+                              )}
+                            >
+                              今 {r.todaySubs}
+                              {quota.sharedTeamCap ? `/${quota.quota}` : ''}
+                            </div>
+                          )}
+                        </td>
                         <td
                           className={cx(
                             'num py-2.5 pl-2 pr-4 text-right text-xs',
@@ -504,7 +575,7 @@ export function TotalBoardTable({
                         总分{sortArrow('score')}
                       </button>
                     </th>
-                    {snap.problems.map((pb) => {
+                    {visibleProblems.map((pb) => {
                       const opSortKey: TotalSortKey = `op:${pb.meta.slug}`;
                       return (
                         <th key={pb.meta.slug} className="py-2 px-1.5 text-center">
@@ -581,7 +652,7 @@ export function TotalBoardTable({
                           )}
                         </td>
                         <td className="num py-2 px-2 text-right font-semibold text-[var(--ink)]">{fmtScore(r.score)}</td>
-                        {snap.problems.map((pb) => {
+                        {visibleProblems.map((pb) => {
                           const cell = r.problems[pb.meta.slug];
                           if (!cell) {
                             return (
@@ -650,19 +721,23 @@ function Sparkbar({ row, problems }: { row: TotalRow; problems: ProblemBoard[] }
   const scores = problems.map((p) => row.problems[p.meta.slug]?.score ?? 0);
   const passed = scores.filter((s) => s > 0);
   const avg = passed.length ? passed.reduce((a, b) => a + b, 0) / passed.length : null;
+  const compact = problems.length > 12;
 
   return (
     <div className="flex items-center gap-2.5">
-      <div className="flex h-5 items-end gap-[3px]" aria-label={`${problems.length} 道算子得分柱状轮廓`}>
-        {problems.map((pb) => {
+      <div className={cx('flex h-5 items-end', compact ? 'gap-[2px]' : 'gap-[3px]')} aria-label={`${problems.length} 道算子得分柱状轮廓`}>
+        {problems.map((pb, idx) => {
           const cell = row.problems[pb.meta.slug];
           const score = cell?.score ?? 0;
           const h = score > 0 ? Math.max(3, Math.round((Math.min(100, score) / 100) * 20)) : 2;
+          const prevBatch = idx > 0 ? problemBatchOf(problems[idx - 1]!.meta) : null;
+          const curBatch = problemBatchOf(pb.meta);
+          const batchBreak = prevBatch != null && prevBatch !== curBatch;
           return (
             <span
               key={pb.meta.slug}
               style={{ height: `${h}px` }}
-              title={`${pb.meta.title} (×${pb.meta.difficulty}): ${
+              title={`${pb.meta.title} (×${pb.meta.difficulty}${curBatch === 'second' ? ' · 二批' : ''}): ${
                 cell
                   ? cell.score > 0
                     ? `${fmtScore(cell.score)} 分 · #${cell.rank}${cell.isLeader ? ' 👑榜首' : ''}`
@@ -670,7 +745,9 @@ function Sparkbar({ row, problems }: { row: TotalRow; problems: ProblemBoard[] }
                   : '暂无提交'
               }`}
               className={cx(
-                'block w-[7px] rounded-t-[1.5px] transition-opacity',
+                'block rounded-t-[1.5px] transition-opacity',
+                compact ? 'w-[5px]' : 'w-[7px]',
+                batchBreak && 'ml-1.5',
                 cell?.isLeader
                   ? 'bg-[var(--signal)]'
                   : score >= 78

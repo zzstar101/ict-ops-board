@@ -1,14 +1,67 @@
 // 全项目共享的数据契约：CANNJudge 上游归一化 → 服务端 / Worker → 前端 / 分析 / MCP。
 
+/** 算子题所属决赛批次 */
+export type ProblemBatch = 'first' | 'second';
+
+/** 算子题榜单判分范围：all_50（第一批：公开 5 + 隐藏 45 全部实时判分）vs visible_only（第二批：仅已公开测试点实时判分） */
+export type ScoringScope = 'all_50' | 'visible_only';
+
 /** 公开测试点元数据（隐藏测试点在服务端即剔除，仅保留公开用例） */
 export interface VisibleTestcase {
   id: string;
-  /** 公开用例序号（1..5） */
+  /** 公开用例序号（第一批 1..5，第二批逐步公开 1..50） */
   index: number;
   /** CANNJudge 用例 ID */
   caseId: number | null;
   /** 全场最优耗时（μs） */
   tbest: number | null;
+}
+
+/** 单题单行公开用例聚合摘要（多用例延迟加载模式下的轻量统计 + 紧凑热力条） */
+export interface RowCaseSummary {
+  /** 公开用例折算均分（0..100） */
+  visibleEffPct: number | null;
+  /** 反推隐藏用例均分 est_hid（仅 all_50 判分模式有效） */
+  estHid: number | null;
+  /** 综合得分 − 公开均分 */
+  hiddenDelta: number | null;
+  /** 公开用例平均耗时倍率（time / tbest） */
+  avgRatio: number | null;
+  /** 公开用例有效通过数 */
+  passCount: number;
+  /** 公开用例近最优数（ratio <= 1.05） */
+  nearBestCount: number;
+  /** 最慢公开用例的 1-based 序号 */
+  worstCaseIndex: number | null;
+  /** 最慢公开用例倍率 */
+  worstRatio: number | null;
+  /** 按每 10 用例分批的均分（用于对比老用例 vs 新放 10 用例） */
+  batchEffs?: (number | null)[];
+  /** 紧凑逐用例热力串：0=未过, 1=≤1.05×, 2=≤1.3×, 3=≤2.0×, 4=>2.0× */
+  heat?: string;
+}
+
+/** 单题公开用例最优耗时持有者条目 */
+export interface CaseLeaderHolderMeta {
+  teamKey: string;
+  name: string;
+  rank: number;
+  time: number;
+  ratio: number | null;
+}
+
+/** 单题单个公开用例的最优耗时溯源与离群指标 */
+export interface VisibleCaseLeaderMeta {
+  index: number;
+  id: string;
+  caseId: number | null;
+  tbest: number | null;
+  fastestTime: number | null;
+  /** 除最优持有者外的次快有效耗时（μs） */
+  secondFastestTime?: number | null;
+  /** 次快 / 最快倍率（≥3.0 表示存在显著离群 tbest） */
+  outlierRatio?: number | null;
+  holders: CaseLeaderHolderMeta[];
 }
 
 /** 单条单题榜记录的单个公开用例结果（下标与 meta.visibleTestcases 一一对应，省略冗余 ID） */
@@ -63,9 +116,15 @@ export interface ProblemMeta {
   title: string;
   /** 难度权重（1 / 2 / 3；总分中单题分 × difficulty，榜首奖励 = difficulty × 10） */
   difficulty: number;
+  /** 所属决赛批次（first / second） */
+  batch?: ProblemBatch;
+  /** 判分口径：all_50（第一批全 50 点实时判分）或 visible_only（第二批仅已公开点实时判分） */
+  scoringScope?: ScoringScope;
   cannVersion: string;
   totalTestcases: number;
   visibleTestcases: VisibleTestcase[];
+  /** 多用例延迟加载模式下预计算的各公开用例 tbest 持有者与离群信息 */
+  caseLeaders?: VisibleCaseLeaderMeta[];
   /** 来自 /stats?group=problem */
   attemptCount: number;
   passCount: number;
@@ -97,7 +156,9 @@ export interface TotalRow {
   passCount: number;
   attemptCount: number;
   submissionCount: number;
-  /** 跨 10 题最新有效提交时间 */
+  /** 今日（北京时间 00:00 起）累计提交次数（由服务端账本按日基线推算） */
+  todaySubs?: number | null;
+  /** 跨题最新有效提交时间 */
   latestSubmitAt: string | null;
   /** key = problem.slug */
   problems: Record<string, TeamProblemCell>;
@@ -118,8 +179,10 @@ export interface ProblemRow {
   /** 仅在非 Pass 时携带，默认视为 Pass */
   status?: string;
   submittedAt: string | null;
-  /** 公开用例耗时（长度通常为 5，与 meta.visibleTestcases 下标一一对应） */
+  /** 公开用例耗时（与 meta.visibleTestcases 下标一一对应；在 casesDeferred 模式下主快照置空，按需从 /api/board/:slug 拉取） */
   testcases: TestcaseMetric[];
+  /** 预计算的多用例聚合摘要与紧凑热力条（多用例模式下附带，免去主快照携带 50 格明细） */
+  summary?: RowCaseSummary;
 }
 
 export interface ProblemBoard {
@@ -129,6 +192,8 @@ export interface ProblemBoard {
   reportedTotal: number;
   /** 是否有分页截断 */
   truncated: boolean;
+  /** true 表示主快照已裁剪大数组 testcases，完整逐用例耗时需按需请求 /api/board/:slug */
+  casesDeferred?: boolean;
   error: string | null;
   stale: boolean;
   fetchedAt: number;
@@ -265,7 +330,7 @@ export interface HistoryPoint {
   problems: Record<string, HistoryProblemPoint>;
 }
 
-export type PersistedEventKind = 'submit' | 'crown' | 'tbest';
+export type PersistedEventKind = 'submit' | 'crown' | 'tbest' | 'release';
 
 export interface PersistedEvent {
   id: string;
@@ -370,6 +435,8 @@ export type ChangeSignal =
   | 'restore'
   | 'hidden_gain'
   | 'visible_spike'
+  | 'case_drop'
+  | 'case_adapt'
   | 'pb'
   | 'new'
   | 'submit';
@@ -416,6 +483,8 @@ export interface TeamProblemPeak {
   peakSubmittedAt: string | null;
   peakSubmitter: string;
   peakCasesUs: (number | null)[];
+  /** 该峰值记录对应的公开测试点数量（防止第二批分批放点时跨代误报藏分） */
+  peakVisibleCount?: number;
 }
 
 /** 疑似藏分 / 异常回撤告警条目 */
@@ -461,12 +530,50 @@ export interface TeamHistoryPayload {
   teamKey: string;
   pollIntervalSec: number;
   trackedSince: number | null;
+  /** 该队今日（北京时间 00:00 起）已消耗提交次数 */
+  todaySubs?: number | null;
+  /** 当前赛段队伍日提交参考上限（第一批 3×50=150，第二批团队共享 100） */
+  dailyTeamQuota?: number | null;
   peaks: TeamProblemPeak[];
   totalChanges: TotalChangeRecord[];
   problemChanges: ProblemChangeRecord[];
   totalProblemChanges?: number;
   hasMore?: boolean;
   nextBeforeId?: number | null;
+}
+
+/** 批次终榜归档元数据（用于 12-28 第一批封榜永久冻结） */
+export interface BatchArchiveMeta {
+  batchId: 'batch1';
+  label: string;
+  archivedAt: number;
+  snapshotGeneratedAt: string;
+  teamCount: number;
+  problemCount: number;
+  topTeamName: string | null;
+  topScore: number | null;
+  cutoffs: Record<string, number | null>;
+}
+
+export interface BatchArchiveTeam {
+  rank: number;
+  teamKey: string;
+  displayId: number | null;
+  name: string;
+  score: number;
+  weightedScore: number;
+  leaderBonus: number;
+  leaderCount: number;
+  passCount: number;
+  submissionCount: number;
+  problems: Record<string, { rank: number; score: number; isLeader?: boolean }>;
+}
+
+export interface BatchArchivePayload {
+  ok: true;
+  meta: BatchArchiveMeta;
+  problems: { slug: string; title: string; difficulty: number; leaderName: string | null; leaderScore: number | null }[];
+  rows: BatchArchiveTeam[];
 }
 
 /** /api/changes */

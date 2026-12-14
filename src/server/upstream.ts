@@ -10,6 +10,8 @@
 //   单题汇总  GET /api/submissions/contest/:contestId/stats?group=problem
 //   赛事总榜  GET /api/submissions/contest/:contestId/stats
 //   单题榜单  GET /api/problems/:problemId/ranking?page=P&size=100
+import { problemScoringScope, summarizeProblemRow, visibleCaseLeaders } from '../shared/insights.ts';
+import { inferProblemBatch, inferScoringScope } from '../shared/schedule.ts';
 import type {
   ContestMeta,
   ProblemBoard,
@@ -22,6 +24,9 @@ import type {
   TotalRow,
   VisibleTestcase,
 } from '../shared/types.ts';
+
+/** 超过该公开用例数时，主快照与 WS 广播自动裁剪逐行 testcases 数组，改由 /api/board/:slug 按需拉取 */
+export const INLINE_MAX_VISIBLE_CASES = 10;
 
 const ORIGIN = 'https://cannjudge.cn';
 const UA =
@@ -507,9 +512,13 @@ export async function getSnapshot({ force = false } = {}): Promise<Snapshot> {
   const problemResults = await mapPool(probMetas, Math.min(4, config.concurrency), async (meta) => {
     try {
       const res = await getProblemCached(meta.id, force);
+      const batch = inferProblemBatch(meta.slug, res.value.visibleTestcases.length);
+      const scoringScope = inferScoringScope(batch, res.value.visibleTestcases.length, res.value.totalTestcases);
       return {
         meta: {
           ...meta,
+          batch,
+          scoringScope,
           visibleTestcases: res.value.visibleTestcases,
           totalTestcases: res.value.totalTestcases,
         },
@@ -521,8 +530,13 @@ export async function getSnapshot({ force = false } = {}): Promise<Snapshot> {
         fetchedAt: res.at,
       } satisfies ProblemBoard;
     } catch (err) {
+      const batch = inferProblemBatch(meta.slug, meta.visibleTestcases.length);
       return {
-        meta,
+        meta: {
+          ...meta,
+          batch,
+          scoringScope: inferScoringScope(batch, meta.visibleTestcases.length, meta.totalTestcases),
+        },
         rows: [],
         reportedTotal: 0,
         truncated: false,
@@ -549,6 +563,40 @@ export async function getSnapshot({ force = false } = {}): Promise<Snapshot> {
     generatedAt: new Date().toISOString(),
     total: totalBoard,
     problems: problemResults,
+  };
+}
+
+/**
+ * 面向主快照 / WebSocket 广播的瘦身裁剪：
+ * 当某道题的公开用例数超过 inlineMaxCases（如第二批扩至 20..50 个公开测试点）时，
+ * 预计算每行的聚合摘要与紧凑热力串（RowCaseSummary）及各用例 tbest 持有者（caseLeaders），
+ * 然后裁剪掉体积庞大的逐行 testcases 明细（改为进入该题时按需查 /api/board/:slug），
+ * 确保 Cloudflare DO KV 与 WS 单帧体积始终远低于上限。
+ */
+export function compactSnapshotForWire(snap: Snapshot, inlineMaxCases = INLINE_MAX_VISIBLE_CASES): Snapshot {
+  const needsCompact = snap.problems.some((pb) => pb.meta.visibleTestcases.length > inlineMaxCases && !pb.casesDeferred);
+  if (!needsCompact) return snap;
+
+  return {
+    ...snap,
+    problems: snap.problems.map((pb) => {
+      if (pb.meta.visibleTestcases.length <= inlineMaxCases || pb.casesDeferred) return pb;
+      const scope = problemScoringScope(pb.meta);
+      const leaders = visibleCaseLeaders(pb);
+      return {
+        ...pb,
+        casesDeferred: true,
+        meta: {
+          ...pb.meta,
+          caseLeaders: leaders,
+        },
+        rows: pb.rows.map((r) => ({
+          ...r,
+          summary: r.summary ?? summarizeProblemRow(r, pb.meta.totalTestcases, scope),
+          testcases: [],
+        })),
+      };
+    }),
   };
 }
 

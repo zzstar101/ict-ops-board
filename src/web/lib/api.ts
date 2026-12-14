@@ -1,5 +1,5 @@
-import type { ChangesPayload, HistoryPayload, HitEvent, Snapshot, StatsSummary, TeamHistoryPayload } from '../../shared/types.ts';
-import { API_BASE, IS_LOCAL, MODE, STATIC_SNAPSHOT_URL } from './config.ts';
+import type { ChangesPayload, HistoryPayload, HitEvent, ProblemBoard, Snapshot, StatsSummary, TeamHistoryPayload } from '../../shared/types.ts';
+import { API_BASE, BASEPATH, IS_LOCAL, MODE, STATIC_SNAPSHOT_URL } from './config.ts';
 
 export type SnapshotSource = 'live' | 'push' | 'static';
 
@@ -46,6 +46,43 @@ export async function fetchSnapshot(force = false): Promise<SnapshotResult> {
     if (MODE !== 'pages') throw err;
     const snap = await getJson<Snapshot>(`${STATIC_SNAPSHOT_URL}?t=${Date.now()}`, { cache: 'no-store' });
     return { snap, source: 'static', receivedAt: Date.now() };
+  }
+}
+
+export async function fetchProblemBoard(slug: string): Promise<ProblemBoard | null> {
+  const clean = slug.trim().toLowerCase();
+  if (!clean) return null;
+  if (MODE === 'pages' && !API_BASE) {
+    try {
+      const res = await getJson<{ kind: string; problem?: ProblemBoard }>(
+        `${BASEPATH}data/board-${encodeURIComponent(clean)}.json?t=${Date.now()}`,
+        { cache: 'no-store' },
+      );
+      return res.problem ?? null;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const res = await getJson<{ kind: string; problem?: ProblemBoard }>(
+      `${API_BASE}/api/board/${encodeURIComponent(clean)}`,
+      { cache: 'no-store' },
+      12_000,
+    );
+    return res.problem ?? null;
+  } catch {
+    if (MODE === 'pages') {
+      try {
+        const res = await getJson<{ kind: string; problem?: ProblemBoard }>(
+          `${BASEPATH}data/board-${encodeURIComponent(clean)}.json?t=${Date.now()}`,
+          { cache: 'no-store' },
+        );
+        return res.problem ?? null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
   }
 }
 

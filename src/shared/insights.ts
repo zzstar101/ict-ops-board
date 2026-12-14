@@ -1,6 +1,30 @@
-// 纯函数分析模块：搜索、分数线、直方图、动态 tbest 效率分析、榜首争夺、提分 ROI 诊断、队伍 PK、提分沙盘、实时变化检测与近期动态。
+// 纯函数分析模块：搜索、分数线、直方图、动态 tbest 效率与多用例聚合分析、榜首争夺、提分 ROI 诊断、队伍 PK、提分沙盘、实时变化检测与近期动态。
 import { toMs } from './format.ts';
-import type { ProblemBoard, ProblemRow, SandbagAlert, Snapshot, TestcaseMetric, TotalRow, VisibleTestcase } from './types.ts';
+import { inferProblemBatch, inferScoringScope } from './schedule.ts';
+import type {
+  ProblemBatch,
+  ProblemBoard,
+  ProblemMeta,
+  ProblemRow,
+  RowCaseSummary,
+  SandbagAlert,
+  ScoringScope,
+  Snapshot,
+  TestcaseMetric,
+  TotalRow,
+  VisibleTestcase,
+} from './types.ts';
+
+export function problemBatchOf(meta: Pick<ProblemMeta, 'slug' | 'batch' | 'visibleTestcases'>): ProblemBatch {
+  return meta.batch ?? inferProblemBatch(meta.slug, meta.visibleTestcases.length);
+}
+
+export function problemScoringScope(
+  meta: Pick<ProblemMeta, 'slug' | 'batch' | 'scoringScope' | 'visibleTestcases' | 'totalTestcases'>,
+): ScoringScope {
+  if (meta.scoringScope) return meta.scoringScope;
+  return inferScoringScope(problemBatchOf(meta), meta.visibleTestcases.length, meta.totalTestcases);
+}
 
 export const TIER_RANKS = [1, 3, 10, 20, 50, 100, 200, 500] as const;
 
@@ -30,47 +54,136 @@ export function isPassTestcase(t: TestcaseMetric | null | undefined): boolean {
   return t.time != null && Number.isFinite(t.time) && t.time > 0;
 }
 
+/** 单用例热力等级码：0=未过, 1=≤1.05×, 2=≤1.3×, 3=≤2.0×, 4=>2.0× */
+export function testcaseHeatCode(t: TestcaseMetric | null | undefined): string {
+  if (!isPassTestcase(t)) return '0';
+  const r = t?.ratio;
+  if (r == null || !Number.isFinite(r) || r <= 0) return '2';
+  if (r <= 1.05) return '1';
+  if (r <= 1.3) return '2';
+  if (r <= 2.0) return '3';
+  return '4';
+}
+
+const EMPTY_EFFICIENCY: RowCaseSummary = {
+  visibleEffPct: null,
+  estHid: null,
+  hiddenDelta: null,
+  avgRatio: null,
+  passCount: 0,
+  nearBestCount: 0,
+  worstCaseIndex: null,
+  worstRatio: null,
+};
+
 /**
  * 基于公开 V 个用例的动态 tbest 均效率：avg(100 × tbest / time) = avg(100 / ratio)，
- * 并按等权 50 用例模型反推隐藏 (N - V) 个用例的平均得分：
+ * 同时产出多用例摘要（通过数、近最优数、最慢短板、每 10 用例分批均分、紧凑热力串）。
+ *
+ * 仅在 scoringScope === 'all_50'（第一批：5 公开 + 45 隐藏全量计分）时按等权模型反推隐藏均分：
  *   est_hid = (N * score - V * visibleEff) / (N - V)
- * 仅统计 Pass 且耗时有效的用例，避免 Compile Error / Wrong Answer / Skipped 的 0 耗时污染统计。
+ * 第二批（scoringScope === 'visible_only'，仅对已公开点实时判分）不产出虚假 est_hid。
+ * 若主快照处于多用例延迟加载模式（row.testcases 为空且携带预计算 row.summary），直接透传摘要。
  */
 export function visibleEfficiencyOf(
   row: ProblemRow,
   totalTestcases = 50,
-): {
-  /** 公开用例折算均分（0..100） */
-  visibleEffPct: number | null;
-  /** 反推的隐藏用例平均得分 est_hid（0..100；需全部公开用例有效 Pass 且 totalTestcases > 公开数） */
-  estHid: number | null;
-  /** 综合得分 − 公开均效率（负值越大说明隐藏用例明显拖后腿，接近 0 或为正说明隐藏用例泛化极强） */
-  hiddenDelta: number | null;
-  /** 公开用例平均耗时倍率（time / tbest） */
-  avgRatio: number | null;
-} {
-  if ((row.status && row.status !== 'Pass') || row.score <= 0) {
-    return { visibleEffPct: null, estHid: null, hiddenDelta: null, avgRatio: null };
+  scoringScope: ScoringScope = 'all_50',
+): RowCaseSummary {
+  if (row.summary && row.testcases.length === 0) {
+    return scoringScope === 'visible_only' ? { ...row.summary, estHid: null } : row.summary;
   }
-  const ratios = row.testcases
-    .filter((t) => isPassTestcase(t))
-    .map((t) => t.ratio)
-    .filter((x): x is number => x != null && Number.isFinite(x) && x > 0);
-  if (!ratios.length) return { visibleEffPct: null, estHid: null, hiddenDelta: null, avgRatio: null };
-  const eff = ratios.reduce((s, r) => s + Math.min(100, 100 / r), 0) / ratios.length;
-  const avgRatio = ratios.reduce((s, r) => s + r, 0) / ratios.length;
+  if ((row.status && row.status !== 'Pass') || row.score <= 0) {
+    return { ...EMPTY_EFFICIENCY };
+  }
+  if (!row.testcases.length) {
+    return { ...EMPTY_EFFICIENCY };
+  }
+
+  let effSum = 0;
+  let ratioSum = 0;
+  let passCount = 0;
+  let nearBestCount = 0;
+  let worstCaseIndex: number | null = null;
+  let worstRatio: number | null = null;
+  const heatChars: string[] = [];
+
+  for (let i = 0; i < row.testcases.length; i++) {
+    const tc = row.testcases[i];
+    heatChars.push(testcaseHeatCode(tc));
+    if (!isPassTestcase(tc)) continue;
+    const r = tc?.ratio;
+    if (r == null || !Number.isFinite(r) || r <= 0) continue;
+    passCount += 1;
+    effSum += Math.min(100, 100 / r);
+    ratioSum += r;
+    if (r <= 1.05) nearBestCount += 1;
+    if (worstRatio == null || r > worstRatio) {
+      worstRatio = r;
+      worstCaseIndex = i + 1;
+    }
+  }
+
+  if (passCount === 0) {
+    return { ...EMPTY_EFFICIENCY, heat: heatChars.join('') };
+  }
+
+  const eff = effSum / passCount;
+  const avgRatio = ratioSum / passCount;
   const visibleEffPct = Math.round(eff * 10) / 10;
   const hiddenDelta = Math.round((row.score - visibleEffPct) * 10) / 10;
 
   const visibleCount = row.testcases.length;
   const hiddenCount = totalTestcases - visibleCount;
   let estHid: number | null = null;
-  if (visibleCount > 0 && hiddenCount > 0 && ratios.length === visibleCount) {
+  if (
+    scoringScope === 'all_50' &&
+    visibleCount > 0 &&
+    hiddenCount > 0 &&
+    passCount === visibleCount
+  ) {
     const rawEst = (totalTestcases * row.score - visibleCount * eff) / hiddenCount;
     estHid = Math.round(Math.min(100, Math.max(0, rawEst)) * 100) / 100;
   }
 
-  return { visibleEffPct, estHid, hiddenDelta, avgRatio: Math.round(avgRatio * 1000) / 1000 };
+  // 当公开用例 > 5（第二批 10..50 用例）时，按每 10 个分批统计各批均分，便于对比老用例 vs 新放用例
+  let batchEffs: (number | null)[] | undefined;
+  if (visibleCount > 5) {
+    batchEffs = [];
+    for (let start = 0; start < visibleCount; start += 10) {
+      const end = Math.min(visibleCount, start + 10);
+      let bSum = 0;
+      let bCnt = 0;
+      for (let i = start; i < end; i++) {
+        const tc = row.testcases[i];
+        if (!isPassTestcase(tc) || tc?.ratio == null || !Number.isFinite(tc.ratio) || tc.ratio <= 0) continue;
+        bSum += Math.min(100, 100 / tc.ratio);
+        bCnt += 1;
+      }
+      batchEffs.push(bCnt > 0 ? Math.round((bSum / bCnt) * 10) / 10 : null);
+    }
+  }
+
+  return {
+    visibleEffPct,
+    estHid,
+    hiddenDelta,
+    avgRatio: Math.round(avgRatio * 1000) / 1000,
+    passCount,
+    nearBestCount,
+    worstCaseIndex,
+    worstRatio: worstRatio != null ? Math.round(worstRatio * 1000) / 1000 : null,
+    ...(batchEffs ? { batchEffs } : {}),
+    heat: heatChars.join(''),
+  };
+}
+
+export function summarizeProblemRow(
+  row: ProblemRow,
+  totalTestcases = 50,
+  scoringScope: ScoringScope = 'all_50',
+): RowCaseSummary {
+  return visibleEfficiencyOf(row, totalTestcases, scoringScope);
 }
 
 export interface Cutoff {
@@ -135,12 +248,19 @@ export function scoreHistogram<T extends { score: number }>(rows: T[], binCount 
   return bins;
 }
 
-/** 10 道算子的榜首争夺与动态 tbest 碎片余量总览 */
+/** 算子的榜首争夺与动态 tbest 碎片余量总览 */
 export interface OperatorBattle {
   slug: string;
   problemId: string;
   title: string;
   difficulty: number;
+  batch: ProblemBatch;
+  scoringScope: ScoringScope;
+  visibleCount: number;
+  totalTestcases: number;
+  /** 该题公开用例中最大的「次快/最快」离群倍率（≥3.0 表示存在极端离群 tbest） */
+  maxOutlierRatio: number | null;
+  outlierCaseIndex: number | null;
   crownBonus: number;
   rankedCount: number;
   attemptCount: number;
@@ -150,7 +270,7 @@ export interface OperatorBattle {
   leader: ProblemRow | null;
   runnerUp: ProblemRow | null;
   leadMargin: number | null;
-  /** 100 − #1得分：反映 50 个用例 tbest 在各队间的分散程度（越大说明仍有综合泛化提升空间） */
+  /** 100 − #1得分：反映各计分用例 tbest 在各队间的分散程度（越大说明仍有综合泛化提升空间） */
   headroomTo100: number | null;
   top10Cutoff: number | null;
   medianScore: number | null;
@@ -166,11 +286,26 @@ export function operatorBattles(problems: ProblemBoard[]): OperatorBattle[] {
     const top10Cutoff = pb.rows[9]?.score ?? null;
     const validScores = pb.rows.map((r) => r.score).filter((s) => s > 0);
     const medianScore = validScores.length ? validScores[Math.floor(validScores.length / 2)]! : null;
+    const caseLeaders = visibleCaseLeaders(pb);
+    let maxOutlierRatio: number | null = null;
+    let outlierCaseIndex: number | null = null;
+    for (const cl of caseLeaders) {
+      if (cl.outlierRatio != null && (maxOutlierRatio == null || cl.outlierRatio > maxOutlierRatio)) {
+        maxOutlierRatio = cl.outlierRatio;
+        outlierCaseIndex = cl.index;
+      }
+    }
     return {
       slug: pb.meta.slug,
       problemId: pb.meta.id,
       title: pb.meta.title,
       difficulty: pb.meta.difficulty,
+      batch: problemBatchOf(pb.meta),
+      scoringScope: problemScoringScope(pb.meta),
+      visibleCount: pb.meta.visibleTestcases.length,
+      totalTestcases: pb.meta.totalTestcases,
+      maxOutlierRatio,
+      outlierCaseIndex,
       crownBonus: pb.meta.difficulty * 10,
       rankedCount: pb.reportedTotal || pb.rows.length,
       attemptCount: pb.meta.attemptCount,
@@ -193,6 +328,10 @@ export interface ProblemDiagnosis {
   slug: string;
   title: string;
   difficulty: number;
+  batch: ProblemBatch;
+  scoringScope: ScoringScope;
+  totalTestcases: number;
+  casesDeferred: boolean;
   crownBonus: number;
   teamScore: number | null;
   teamRank: number | null;
@@ -205,12 +344,14 @@ export interface ProblemDiagnosis {
   maxTotalGain: number;
   weightPerPoint: number;
   avgTestcaseRatio: number | null;
-  /** 公开 5 用例均效率 (avg 100 * tbest / time) */
+  /** 公开用例均效率 (avg 100 * tbest / time) */
   visibleEffPct: number | null;
-  /** 反推的隐藏用例平均得分 est_hid */
+  /** 反推的隐藏用例平均得分 est_hid（仅 all_50 模式有效） */
   estHid: number | null;
-  /** 综合得分 − 公开均效率（透视 45 个隐藏用例泛化偏差） */
+  /** 综合得分 − 公开均效率（透视隐藏用例泛化偏差） */
   hiddenDelta: number | null;
+  /** 多用例摘要（含近最优数、最慢倍率、分批均分、热力串） */
+  summary: RowCaseSummary;
   submittedAt: string | null;
   submitter: string | null;
   /** 非 Pass 状态（如 Compile Error / Wrong Answer） */
@@ -235,6 +376,8 @@ export function diagnoseTeam(snap: Snapshot, teamKey: string): {
     const row = pb.rows.find((r) => r.teamKey === resolvedKey || r.teamId === resolvedKey || r.teamObjectId === resolvedKey) ?? null;
     const leader = pb.rows[0] ?? null;
     const diff = pb.meta.difficulty;
+    const batch = problemBatchOf(pb.meta);
+    const scoringScope = problemScoringScope(pb.meta);
     const crownBonus = diff * 10;
     const score = row?.score ?? null;
     const isLeader = row != null && row.rank === 1 && row.score > 0;
@@ -246,12 +389,16 @@ export function diagnoseTeam(snap: Snapshot, teamKey: string): {
           ? 0
           : Math.round(((leader.score - (score ?? 0)) * diff + crownBonus) * 100) / 100;
     const eff = row
-      ? visibleEfficiencyOf(row, pb.meta.totalTestcases)
-      : { visibleEffPct: null, estHid: null, hiddenDelta: null, avgRatio: null };
+      ? visibleEfficiencyOf(row, pb.meta.totalTestcases, scoringScope)
+      : { ...EMPTY_EFFICIENCY };
     return {
       slug: pb.meta.slug,
       title: pb.meta.title,
       difficulty: diff,
+      batch,
+      scoringScope,
+      totalTestcases: pb.meta.totalTestcases,
+      casesDeferred: Boolean(pb.casesDeferred),
       crownBonus,
       teamScore: score,
       teamRank: row?.rank ?? null,
@@ -266,6 +413,7 @@ export function diagnoseTeam(snap: Snapshot, teamKey: string): {
       visibleEffPct: eff.visibleEffPct,
       estHid: eff.estHid,
       hiddenDelta: eff.hiddenDelta,
+      summary: eff,
       submittedAt: row?.submittedAt ?? null,
       submitter: row?.submitter ?? null,
       status: row?.status && row.status !== 'Pass' ? row.status : null,
@@ -322,10 +470,10 @@ export function nearSweepTeams(snap: Snapshot, minPass = 8): NearSweepTeam[] {
 }
 
 /**
- * 实时变化事件：严格区分「真实提交刷分」「单题榜首易主」与「tbest 破纪录引发全场重算」，
- * 避免某用例 tbest 刷新导致全题几百支未提交队伍被动掉分刷屏。
+ * 实时变化事件：严格区分「官方放出新测试点」「真实提交刷分」「单题榜首易主」与「tbest 破纪录引发全场重算」，
+ * 避免某用例 tbest 刷新或新放 10 个测试点导致全场未提交队伍被动掉分刷屏。
  */
-export type LiveChangeKind = 'submit' | 'crown' | 'tbest';
+export type LiveChangeKind = 'submit' | 'crown' | 'tbest' | 'release';
 
 export interface LiveChange {
   id: string;
@@ -338,7 +486,7 @@ export interface LiveChange {
   prevRank: number | null;
   score: number;
   prevScore: number | null;
-  /** 附加说明（如 tbest 刷新详情 / 榜首奖励转移） */
+  /** 附加说明（如 tbest 刷新详情 / 榜首奖励转移 / 放点扩容） */
   detail?: string;
   detectedAt: number;
 }
@@ -347,15 +495,55 @@ export function diffSnapshots(prev: Snapshot, next: Snapshot, now = Date.now()):
   const out: LiveChange[] = [];
   const prevProbs = new Map(prev.problems.map((p) => [p.meta.slug, p]));
   const problemsWithTbestShift = new Set<string>();
+  const problemsWithRelease = new Set<string>();
 
-  // 1) 单题榜分析：检测公开 tbest 刷新、隐含隐藏用例 tbest 重算、榜首易主、以及真实提交
+  // 1) 单题榜分析：检测放点扩容、公开 tbest 刷新、隐含隐藏用例 tbest 重算、榜首易主、以及真实提交
   for (const pb of next.problems) {
     const oldPb = prevProbs.get(pb.meta.slug);
-    if (!oldPb) continue;
+    if (!oldPb) {
+      out.push({
+        id: `rel:${pb.meta.slug}:new:${now}`,
+        kind: 'release',
+        boardId: pb.meta.slug,
+        boardTitle: pb.meta.title,
+        teamKey: '',
+        name: `${pb.meta.title} · 新赛题上线`,
+        rank: 1,
+        prevRank: null,
+        score: pb.rows[0]?.score ?? 0,
+        prevScore: null,
+        detail: `权重 ×${pb.meta.difficulty} · 首批公开 ${pb.meta.visibleTestcases.length}/${pb.meta.totalTestcases} 用例`,
+        detectedAt: now,
+      });
+      problemsWithRelease.add(pb.meta.slug);
+      continue;
+    }
 
-    // 1a) 公开 5 用例 tbest 直接变化
+    const oldVisLen = oldPb.meta.visibleTestcases.length;
+    const nextVisLen = pb.meta.visibleTestcases.length;
+    const releasedNewCases = nextVisLen > oldVisLen;
+    if (releasedNewCases) {
+      problemsWithRelease.add(pb.meta.slug);
+      out.push({
+        id: `rel:${pb.meta.slug}:${oldVisLen}->${nextVisLen}:${now}`,
+        kind: 'release',
+        boardId: pb.meta.slug,
+        boardTitle: pb.meta.title,
+        teamKey: '',
+        name: `${pb.meta.title} · 新测试点公开`,
+        rank: 1,
+        prevRank: null,
+        score: pb.rows[0]?.score ?? 0,
+        prevScore: oldPb.rows[0]?.score ?? null,
+        detail: `公开测试点扩容 ${oldVisLen} → ${nextVisLen} / ${pb.meta.totalTestcases}（+${nextVisLen - oldVisLen} 个）`,
+        detectedAt: now,
+      });
+    }
+
+    // 1a) 公开用例 tbest 直接变化（仅对比已有序号区间，避免新放点被当成旧点 tbest 变化）
     const visibleShifts: string[] = [];
-    for (let i = 0; i < pb.meta.visibleTestcases.length; i++) {
+    const commonLen = Math.min(pb.meta.visibleTestcases.length, oldPb.meta.visibleTestcases.length);
+    for (let i = 0; i < commonLen; i++) {
       const nTc = pb.meta.visibleTestcases[i];
       const oTc = oldPb.meta.visibleTestcases[i];
       if (nTc?.tbest != null && oTc?.tbest != null && nTc.tbest < oTc.tbest - 1e-6) {
@@ -384,7 +572,7 @@ export function diffSnapshots(prev: Snapshot, next: Snapshot, now = Date.now()):
       });
     }
 
-    // 1c) 逐队区分「真提交」vs「未提交但被动掉分（隐藏用例 tbest 被卷低）」
+    // 1c) 逐队区分「真提交」vs「未提交但被动掉分（tbest 刷新或放点重算）」
     const oldMap = new Map(oldPb.rows.map((r) => [r.teamKey, r]));
     const passiveDrops: number[] = [];
 
@@ -411,7 +599,7 @@ export function diffSnapshots(prev: Snapshot, next: Snapshot, now = Date.now()):
       const submittedChanged = Boolean(r.submittedAt && r.submittedAt !== old.submittedAt);
       const scoreDelta = r.score - old.score;
 
-      if (submittedChanged || scoreDelta > 0.005) {
+      if (submittedChanged || (!releasedNewCases && scoreDelta > 0.005)) {
         out.push({
           id: `sub:${pb.meta.slug}:${r.teamKey}:${now}`,
           kind: 'submit',
@@ -425,18 +613,24 @@ export function diffSnapshots(prev: Snapshot, next: Snapshot, now = Date.now()):
           prevScore: old.score,
           detectedAt: now,
         });
-      } else if (scoreDelta < -0.005) {
+      } else if (!releasedNewCases && scoreDelta < -0.005) {
         // submittedAt 没变却掉分 → 必然是该题某个用例 tbest 刷新引发的被动重算
         passiveDrops.push(scoreDelta);
       }
     }
 
-    if (visibleShifts.length > 0 || passiveDrops.length >= 3) {
+    if (!releasedNewCases && (visibleShifts.length > 0 || passiveDrops.length >= 3)) {
       problemsWithTbestShift.add(pb.meta.slug);
       passiveDrops.sort((a, b) => a - b);
       const medDrop = passiveDrops.length ? passiveDrops[Math.floor(passiveDrops.length / 2)]! : null;
       const detailParts: string[] = [];
-      if (visibleShifts.length) detailParts.push(visibleShifts.join('；'));
+      if (visibleShifts.length) {
+        detailParts.push(
+          visibleShifts.length > 4
+            ? `${visibleShifts.slice(0, 3).join('；')} 等 ${visibleShifts.length} 个用例`
+            : visibleShifts.join('；'),
+        );
+      }
       if (passiveDrops.length) {
         detailParts.push(`触发 ${passiveDrops.length} 队被动重算${medDrop != null ? `（中位 ${medDrop.toFixed(2)} 分）` : ''}`);
       }
@@ -457,7 +651,7 @@ export function diffSnapshots(prev: Snapshot, next: Snapshot, now = Date.now()):
     }
   }
 
-  // 2) 总榜分析：过滤因 tbest 导致的纯被动掉分，仅保留真实提交 / 涨分 / 新上榜
+  // 2) 总榜分析：过滤因 tbest 或放点扩容导致的纯被动重算，仅保留真实提交 / 涨分 / 新上榜
   const prevTotal = new Map(prev.total.rows.map((r) => [r.teamKey, r]));
   for (const r of next.total.rows) {
     const old = prevTotal.get(r.teamKey);
@@ -488,9 +682,10 @@ export function diffSnapshots(prev: Snapshot, next: Snapshot, now = Date.now()):
       r.passCount > old.passCount;
     const crownSwung = r.leaderBonus !== old.leaderBonus;
 
+    if (problemsWithRelease.size > 0 && !didSubmit && !crownSwung) continue;
+
     // 只有真正涨分、有新提交、或榜首奖励变动才记录总榜变更；忽略纯 tbest 被动重算掉分
     if (scoreDelta > 0.01 || (didSubmit && Math.abs(scoreDelta) > 0.01) || crownSwung) {
-      // 如果没有任何新提交且是因为 tbest 重算导致的纯掉分，跳过
       if (!didSubmit && !crownSwung && scoreDelta < 0 && problemsWithTbestShift.size > 0) continue;
       out.push({
         id: `total:${r.teamKey}:${now}`,
@@ -509,7 +704,7 @@ export function diffSnapshots(prev: Snapshot, next: Snapshot, now = Date.now()):
     }
   }
 
-  const priority: Record<LiveChangeKind, number> = { crown: 0, tbest: 1, submit: 2 };
+  const priority: Record<LiveChangeKind, number> = { release: 0, crown: 1, tbest: 2, submit: 3 };
   return out
     .sort((a, b) => priority[a.kind] - priority[b.kind] || a.rank - b.rank || b.score - a.score)
     .slice(0, 100);
@@ -566,7 +761,7 @@ export function recentActivity(
   return items;
 }
 
-/** 单题 5 个公开用例当前最优耗时持有者溯源（仅统计有效 Pass 提交） */
+/** 单题全部公开用例当前最优耗时持有者溯源与离群指标（仅统计有效 Pass 提交） */
 export interface CaseLeaderHolder {
   teamKey: string;
   name: string;
@@ -581,11 +776,29 @@ export interface VisibleCaseLeader {
   caseId: number | null;
   tbest: number | null;
   fastestTime: number | null;
+  /** 除最优持有者外的次快有效耗时（μs） */
+  secondFastestTime: number | null;
+  /** 次快 / 最快倍率（≥3.0 表示存在显著离群 tbest） */
+  outlierRatio: number | null;
   holders: CaseLeaderHolder[];
 }
 
+export interface CaseLeaderTally {
+  teamKey: string;
+  name: string;
+  count: number;
+  bestRank: number;
+}
+
 export function visibleCaseLeaders(pb: ProblemBoard): VisibleCaseLeader[] {
-  const passRows = pb.rows.filter((r) => (!r.status || r.status === 'Pass') && r.score > 0);
+  if (pb.casesDeferred && pb.meta.caseLeaders?.length) {
+    return pb.meta.caseLeaders.map((cl) => ({
+      ...cl,
+      secondFastestTime: cl.secondFastestTime ?? null,
+      outlierRatio: cl.outlierRatio ?? null,
+    }));
+  }
+  const passRows = pb.rows.filter((r) => (!r.status || r.status === 'Pass') && r.score > 0 && r.testcases.length > 0);
   return pb.meta.visibleTestcases.map((tc, idx) => {
     let bestTime = Number.POSITIVE_INFINITY;
     const candidates: CaseLeaderHolder[] = [];
@@ -597,22 +810,60 @@ export function visibleCaseLeaders(pb: ProblemBoard): VisibleCaseLeader[] {
       candidates.push({ teamKey: r.teamKey, name: r.name, rank: r.rank, time, ratio: m!.ratio });
     }
     if (!Number.isFinite(bestTime)) {
-      return { index: tc.index, id: tc.id, caseId: tc.caseId, tbest: tc.tbest, fastestTime: null, holders: [] };
+      return {
+        index: tc.index,
+        id: tc.id,
+        caseId: tc.caseId,
+        tbest: tc.tbest,
+        fastestTime: null,
+        secondFastestTime: null,
+        outlierRatio: null,
+        holders: [],
+      };
     }
     const tol = Math.max(0.005, bestTime * 0.003);
     const holders = candidates
       .filter((c) => c.time <= bestTime + tol)
       .sort((a, b) => a.time - b.time || a.rank - b.rank)
       .slice(0, 3);
+    const holderKeys = new Set(holders.map((h) => h.teamKey));
+    let secondFastest = Number.POSITIVE_INFINITY;
+    for (const c of candidates) {
+      if (holderKeys.has(c.teamKey)) continue;
+      if (c.time < secondFastest) secondFastest = c.time;
+    }
+    const secondFastestTime = Number.isFinite(secondFastest) ? secondFastest : null;
+    const outlierRatio =
+      secondFastestTime != null && bestTime > 0 ? Math.round((secondFastestTime / bestTime) * 100) / 100 : null;
+
     return {
       index: tc.index,
       id: tc.id,
       caseId: tc.caseId,
       tbest: tc.tbest,
       fastestTime: bestTime,
+      secondFastestTime,
+      outlierRatio,
       holders,
     };
   });
+}
+
+/** 汇总单题各队掌握公开用例 tbest 的数量排行（适用于第二批 10..50 公开用例场景） */
+export function caseLeaderTally(leaders: readonly VisibleCaseLeader[]): CaseLeaderTally[] {
+  const map = new Map<string, CaseLeaderTally>();
+  for (const cl of leaders) {
+    const first = cl.holders[0];
+    if (!first) continue;
+    const cur = map.get(first.teamKey);
+    if (cur) {
+      cur.count += 1;
+      cur.bestRank = Math.min(cur.bestRank, first.rank);
+    } else {
+      map.set(first.teamKey, { teamKey: first.teamKey, name: first.name, count: 1, bestRank: first.rank });
+    }
+  }
+  return [...map.values()].sort((a, b) => b.count - a.count || a.bestRank - b.bestRank);
 }
 
 /** 算子区分度、分位与踩坑指数分析 */
@@ -670,11 +921,14 @@ export function problemSpreadStats(problems: ProblemBoard[]): ProblemSpreadStat[
   });
 }
 
-/** 两支队伍全题横向 PK（分差、加权分差、榜首奖励差与 5 公开用例对比） */
+/** 两支队伍全题横向 PK（分差、加权分差、榜首奖励差、双批次拆分与公开用例对比） */
 export interface TeamCompareProblem {
   slug: string;
   title: string;
   difficulty: number;
+  batch: ProblemBatch;
+  scoringScope: ScoringScope;
+  casesDeferred: boolean;
   crownBonus: number;
   scoreA: number | null;
   scoreB: number | null;
@@ -704,6 +958,8 @@ export interface TeamComparison {
   totalDiff: number;
   weightedDiff: number;
   bonusDiff: number;
+  /** 当快照同时包含第一批与第二批题目时，分别给出两批净分差（含榜首奖励） */
+  batchDiffs: { first: number; second: number } | null;
   winsA: number;
   winsB: number;
   ties: number;
@@ -720,11 +976,17 @@ export function compareTeams(snap: Snapshot, keyA: string, keyB: string): TeamCo
   let winsA = 0;
   let winsB = 0;
   let ties = 0;
+  let hasFirst = false;
+  let hasSecond = false;
+  let firstDiff = 0;
+  let secondDiff = 0;
 
   const items: TeamCompareProblem[] = snap.problems.map((pb) => {
     const rowA = pb.rows.find((r) => r.teamKey === teamA.teamKey) ?? null;
     const rowB = pb.rows.find((r) => r.teamKey === teamB.teamKey) ?? null;
     const diff = pb.meta.difficulty;
+    const batch = problemBatchOf(pb.meta);
+    const scoringScope = problemScoringScope(pb.meta);
     const crownBonus = diff * 10;
     const scoreA = rowA?.score ?? null;
     const scoreB = rowB?.score ?? null;
@@ -736,12 +998,19 @@ export function compareTeams(snap: Snapshot, keyA: string, keyB: string): TeamCo
     const weightedDiff = Math.round(scoreDiff * diff * 100) / 100;
     const bonusDiff = (isLeaderA ? crownBonus : 0) - (isLeaderB ? crownBonus : 0);
     const netDiff = Math.round((weightedDiff + bonusDiff) * 100) / 100;
+    if (batch === 'first') {
+      hasFirst = true;
+      firstDiff += netDiff;
+    } else {
+      hasSecond = true;
+      secondDiff += netDiff;
+    }
     if (scoreDiff > 0.005) winsA += 1;
     else if (scoreDiff < -0.005) winsB += 1;
     else ties += 1;
 
-    const effA = rowA ? visibleEfficiencyOf(rowA, pb.meta.totalTestcases) : null;
-    const effB = rowB ? visibleEfficiencyOf(rowB, pb.meta.totalTestcases) : null;
+    const effA = rowA ? visibleEfficiencyOf(rowA, pb.meta.totalTestcases, scoringScope) : null;
+    const effB = rowB ? visibleEfficiencyOf(rowB, pb.meta.totalTestcases, scoringScope) : null;
     const estHidA = effA?.estHid ?? null;
     const estHidB = effB?.estHid ?? null;
     const estHidDiff = estHidA != null && estHidB != null ? Math.round((estHidA - estHidB) * 100) / 100 : null;
@@ -750,6 +1019,9 @@ export function compareTeams(snap: Snapshot, keyA: string, keyB: string): TeamCo
       slug: pb.meta.slug,
       title: pb.meta.title,
       difficulty: diff,
+      batch,
+      scoringScope,
+      casesDeferred: Boolean(pb.casesDeferred),
       crownBonus,
       scoreA,
       scoreB,
@@ -780,6 +1052,10 @@ export function compareTeams(snap: Snapshot, keyA: string, keyB: string): TeamCo
     totalDiff: Math.round((teamA.score - teamB.score) * 100) / 100,
     weightedDiff: Math.round((teamA.weightedScore - teamB.weightedScore) * 100) / 100,
     bonusDiff: teamA.leaderBonus - teamB.leaderBonus,
+    batchDiffs:
+      hasFirst && hasSecond
+        ? { first: Math.round(firstDiff * 100) / 100, second: Math.round(secondDiff * 100) / 100 }
+        : null,
     winsA,
     winsB,
     ties,
@@ -970,12 +1246,18 @@ export function detectSandbagSuspects(
 
   for (const r of snap.total.rows) {
     const teamPeakMap = peakAlertsByTeam.get(r.teamKey);
-    const posCells: { slug: string; title: string; diff: number; score: number }[] = [];
+    const posCells: { slug: string; title: string; diff: number; score: number; batch: ProblemBatch }[] = [];
 
     for (const pb of snap.problems) {
       const c = r.problems[pb.meta.slug];
       if (!c || c.score <= 0 || (c.status && c.status !== 'Pass')) continue;
-      posCells.push({ slug: pb.meta.slug, title: pb.meta.title, diff: pb.meta.difficulty, score: c.score });
+      posCells.push({
+        slug: pb.meta.slug,
+        title: pb.meta.title,
+        diff: pb.meta.difficulty,
+        score: c.score,
+        batch: problemBatchOf(pb.meta),
+      });
     }
 
     // 正常正分题的加权均分与中位数（剔除明显异常低分再估均分）
@@ -1018,12 +1300,21 @@ export function detectSandbagSuspects(
       }
     }
 
-    // 2) 高均分队伍（≥6 题正分、中位数 ≥65）存在极低 Pass 正分（<20 且低于中位数 45 分以上）
-    if (posCells.length >= 6 && posMedian != null && posMedian >= 65 && normalAvg != null) {
-      for (const pc of posCells) {
+    // 2) 同批次内高均分队伍（该批次 ≥6 题正分、中位数 ≥65）存在极低 Pass 正分（<20 且低于同批中位数 45 分以上）
+    for (const batch of ['first', 'second'] as const) {
+      const bCells = posCells.filter((x) => x.batch === batch);
+      if (bCells.length < 6) continue;
+      const bSorted = bCells.map((x) => x.score).sort((a, b) => a - b);
+      const bMedian = bSorted[Math.floor(bSorted.length / 2)]!;
+      if (bMedian < 65) continue;
+      const bNormal = bCells.filter((x) => !(x.score < 20 && x.score < bMedian - 40));
+      const bWeight = bNormal.reduce((s, x) => s + x.diff, 0);
+      if (bWeight <= 0) continue;
+      const bAvg = Math.round((bNormal.reduce((s, x) => s + x.score * x.diff, 0) / bWeight) * 10) / 10;
+      for (const pc of bCells) {
         if (seenSlugs.has(pc.slug)) continue;
-        if (pc.score < 20 && pc.score < posMedian - 45) {
-          const gain = Math.round((normalAvg - pc.score) * pc.diff * 100) / 100;
+        if (pc.score < 20 && pc.score < bMedian - 45) {
+          const gain = Math.round((bAvg - pc.score) * pc.diff * 100) / 100;
           if (gain < 60) continue;
           seenSlugs.add(pc.slug);
           items.push({
@@ -1033,7 +1324,7 @@ export function detectSandbagSuspects(
             currentScore: pc.score,
             currentStatus: 'Pass',
             peakScore: null,
-            estScore: normalAvg,
+            estScore: bAvg,
             estWeightedGain: gain,
             reason: 'score_outlier',
           });

@@ -2,12 +2,14 @@
 import { Hono, type Context, type Env } from 'hono';
 import { cors } from 'hono/cors';
 import type {
+  BatchArchivePayload,
   ChangesPayload,
   HealthInfo,
   HistoryPayload,
   HitEvent,
   OnlineInfo,
   OpsHealthStats,
+  ProblemBoard,
   Snapshot,
   StatsSummary,
   TeamHistoryPayload,
@@ -29,6 +31,10 @@ export interface ApiOptions<E extends Env> {
   snapshot?: (c: Context<E>, force: boolean) => Promise<{ snap: Snapshot; via: string }>;
   /** 可选：直接透传预压缩 gzip 快照（免 Worker 二次反序列化 + JSON.stringify） */
   snapshotGzip?: (c: Context<E>, force: boolean) => Promise<{ gz: ArrayBuffer; via: string } | null>;
+  /** 可选：按 slug 读取未裁剪的完整单题榜（用于多用例 casesDeferred 模式的按需详情与 CSV 导出） */
+  problemBoard?: (c: Context<E>, slug: string, force: boolean) => Promise<ProblemBoard | null>;
+  /** 可选：读取封榜批次终榜归档（例如 batch1） */
+  batchArchive?: (c: Context<E>, batchId: string) => Promise<BatchArchivePayload | null>;
   history?: (c: Context<E>) => Promise<HistoryPayload>;
   teamHistory?: (
     c: Context<E>,
@@ -198,6 +204,14 @@ export function createApi<E extends Env = Env>(opts: ApiOptions<E>) {
     return c.json(await opts.recentChanges(c, { slug, teamKey, signal, limit, sinceMs, beforeId }));
   });
 
+  api.get('/archive/:batchId', async (c) => {
+    const batchId = c.req.param('batchId').trim().toLowerCase();
+    if (!batchId || !opts.batchArchive) return c.json({ error: 'archive not found' }, 404);
+    const data = await opts.batchArchive(c, batchId);
+    if (!data) return c.json({ error: 'archive not found' }, 404);
+    return c.json(data);
+  });
+
   api.get('/board/:id', async (c) => {
     const id = c.req.param('id').trim().toLowerCase();
     const force = isForce(c);
@@ -206,6 +220,10 @@ export function createApi<E extends Env = Env>(opts: ApiOptions<E>) {
       if (id === 'total') return c.json({ kind: 'total', contest: snap.contest, total: snap.total, problems: snap.problems });
       const hit = snap.problems.find((p) => p.meta.slug === id || p.meta.id.toLowerCase() === id);
       if (!hit) return c.json({ error: 'board not found' }, 404);
+      if (hit.casesDeferred && opts.problemBoard) {
+        const full = await opts.problemBoard(c, hit.meta.slug, force).catch(() => null);
+        if (full) return c.json({ kind: 'problem', contest: snap.contest, problem: full });
+      }
       return c.json({ kind: 'problem', contest: snap.contest, problem: hit });
     }
     const res = await getSingleBoard(id, { force });
@@ -225,8 +243,11 @@ export function createApi<E extends Env = Env>(opts: ApiOptions<E>) {
           'Content-Disposition': contentDisposition(name),
         });
       }
-      const hit = snap.problems.find((p) => p.meta.slug === id || p.meta.id.toLowerCase() === id);
+      let hit = snap.problems.find((p) => p.meta.slug === id || p.meta.id.toLowerCase() === id);
       if (!hit) return c.json({ error: 'board not found' }, 404);
+      if (hit.casesDeferred && opts.problemBoard) {
+        hit = (await opts.problemBoard(c, hit.meta.slug, force).catch(() => null)) ?? hit;
+      }
       const name = csvFilename(hit.meta.slug);
       return c.body(problemRowsToCsv(hit), 200, {
         'Content-Type': 'text/csv; charset=utf-8',
