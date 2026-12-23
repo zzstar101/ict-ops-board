@@ -68,10 +68,10 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       markChecked(res.receivedAt);
       return res;
     },
-    // 即使浏览器失焦 / 切后台也保持轮询兜底；WS 正常连接时降为 90s 安全兜底，断连时每 30s 轮询
+    // WS 正常连接时完全依赖 30s 推送/心跳（下方 watchdog 兜底），不再冗余轮询 /api/snapshot；断连时每 30s 轮询
     refetchInterval: (q) => {
       if (q.state.data?.source === 'static') return 60_000;
-      return stream === 'open' ? 90_000 : 30_000;
+      return stream === 'open' ? false : 30_000;
     },
     refetchIntervalInBackground: true,
     staleTime: 10_000,
@@ -79,6 +79,17 @@ export function LiveProvider({ children }: { children: ReactNode }) {
     retryDelay: (n) => Math.min(8_000, 1_000 * 2 ** n),
     structuralSharing: false,
   });
+
+  // WS 静默看门狗：在线但连续 >95s 未收到任何心跳/快照帧时，自动触发一次 HTTP 补拉
+  useEffect(() => {
+    if (stream !== 'open') return;
+    const id = setInterval(() => {
+      if (lastCheckedRef.current > 0 && Date.now() - lastCheckedRef.current > 95_000) {
+        void qc.invalidateQueries({ queryKey: QUERY_KEY });
+      }
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [stream, qc]);
 
   useEffect(() => {
     const wsUrl = streamUrl();

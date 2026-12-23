@@ -40,6 +40,8 @@ export type Env = Cloudflare.Env & {
   CONTEST_SLUG?: string;
   CONTEST_ID?: string;
   MAX_PROBLEM_PAGES?: string;
+  UPSTREAM_CONCURRENCY?: string;
+  UPSTREAM_MIN_INTERVAL_MS?: string;
 };
 
 type HonoEnv = { Bindings: Env };
@@ -51,6 +53,11 @@ const PUSH_INTERVAL_MS = 30_000;
 const IDLE_POLL_INTERVAL_MS = 150_000;
 const HUB_FRESH_MS = 30_000;
 const HUB_STALE_MS = 300_000;
+/** 手动 ?force=1 冷却保护：15 秒内已巡检过直接回热缓存，防止多人点刷新叠加打穿上游限流 */
+const FORCE_MIN_INTERVAL_MS = 15_000;
+/** 增量巡检单轮最多抓取的单题榜数（每题 ~8-10 页，3 题 ≈ 27 req，30s 节奏下稳压在上游 Express 60 req/min 窗口内） */
+const MAX_PROBLEMS_PER_TICK = 3;
+const EDGE_REVALIDATE_HEADER = 'x-edge-revalidate';
 
 async function gzip(text: string): Promise<ArrayBuffer> {
   const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
@@ -93,6 +100,8 @@ export class BoardHub extends DurableObject<Env> {
       contestId: env.CONTEST_ID,
       ttlMs: env.CACHE_TTL_MS,
       maxProblemPages: env.MAX_PROBLEM_PAGES,
+      concurrency: env.UPSTREAM_CONCURRENCY,
+      minIntervalMs: env.UPSTREAM_MIN_INTERVAL_MS,
     });
     const kv = ctx.storage.kv;
     this.gz = kv.get<ArrayBuffer>('gz') ?? null;
@@ -101,7 +110,14 @@ export class BoardHub extends DurableObject<Env> {
     this.digest = kv.get<string>('digest') ?? '';
     this.lastPush = kv.get<number>('lastPush') ?? null;
     this.points = kv.get<HistoryPoint[]>('history') ?? [];
-    this.events = kv.get<PersistedEvent[]>('events') ?? [];
+    const rawEvents = kv.get<PersistedEvent[]>('events') ?? [];
+    // 清理历史上因上游 429 空榜恢复误记的「0 → 5」伪放点里程碑事件
+    this.events = rawEvents.filter(
+      (e) => !(e.kind === 'release' && (e.id.includes(':0->') || Boolean(e.detail?.includes('0 →')))),
+    );
+    if (this.events.length !== rawEvents.length) {
+      kv.put('events', this.events);
+    }
 
     const sqlDriver: SqlDriver = {
       exec: (sql, ...params) => {
@@ -230,11 +246,15 @@ export class BoardHub extends DurableObject<Env> {
     };
   }
 
-  /** RPC：全局 single-flight 刷新并广播；非强制且仍在新鲜期内直接返回热缓存 */
+  /** RPC：全局 single-flight 刷新并广播；尊重新鲜期与手动强刷冷却保护，避免并发/多 PoP 打爆上游 */
   async refresh(force = false): Promise<HubCacheEntry> {
     await this.ensureAlarmArmed();
-    if (!force && this.gz && Date.now() - Math.max(this.at, this.checkedAt) < HUB_FRESH_MS) {
-      return { gz: this.gz, at: this.at, checkedAt: this.checkedAt };
+    if (this.gz) {
+      const ageMs = Date.now() - Math.max(this.at, this.checkedAt);
+      const minGap = force ? FORCE_MIN_INTERVAL_MS : HUB_FRESH_MS;
+      if (ageMs < minGap) {
+        return { gz: this.gz, at: this.at, checkedAt: this.checkedAt };
+      }
     }
     if (!this.inflight) {
       this.inflight = this.doRefresh().finally(() => {
@@ -244,28 +264,56 @@ export class BoardHub extends DurableObject<Env> {
     return this.inflight;
   }
 
+  /** 从内存或 DO KV + SQLite 完整恢复上一版快照（含第二批未裁剪单题明细），保证重启后也能增量抓取与兜底 */
+  private async hydratePrevSnap(): Promise<Snapshot | null> {
+    if (this.lastSnap) return this.lastSnap;
+    if (!this.gz) return null;
+    const decoded = await gunzipJson<Snapshot>(this.gz).catch(() => null);
+    if (!decoded) return null;
+    if (decoded.problems.some((p) => p.casesDeferred)) {
+      const restoredProblems = await Promise.all(
+        decoded.problems.map(async (pb) => {
+          if (!pb.casesDeferred) return pb;
+          const full = await this.problemBoard(pb.meta.slug).catch(() => null);
+          return full ?? pb;
+        }),
+      );
+      this.lastSnap = { ...decoded, problems: restoredProblems };
+    } else {
+      this.lastSnap = decoded;
+    }
+    return this.lastSnap;
+  }
+
   private async doRefresh(): Promise<HubCacheEntry> {
     const t0 = Date.now();
     const sockets = this.ctx.getWebSockets();
-    const snap = await getSnapshot({ force: true });
+    const prevSnap = await this.hydratePrevSnap();
+    const snap = await getSnapshot({
+      force: true,
+      prevSnapshot: prevSnap,
+      maxProblemsPerRefresh: prevSnap ? MAX_PROBLEMS_PER_TICK : undefined,
+    });
     const now = Date.now();
     this.lastRefreshMs = Math.max(1, now - t0);
     const nextDigest = computeSnapshotDigest(snap);
     const kv = this.ctx.storage.kv;
 
     // 同步今日提交基线（给总榜注入 todaySubs）与自动封存 12-28 第一批终榜
-    const prevForBaseline = this.lastSnap;
-    this.ledger.enrichSnapshotDailySubs(snap, now, prevForBaseline);
+    this.ledger.enrichSnapshotDailySubs(snap, now, prevSnap);
     this.ledger.maybeArchiveBatch1(snap, now);
 
-    // 定期追加轻量全局历史点与 2 分钟提交频率心跳
+    // 定期追加轻量全局历史点与 2 分钟提交频率心跳（仅当全部单题非空时落盘，避免上游异常写入 top1: null）
     this.ledger.recordSubmissionTick(snap.contest.submissionCount, now);
-    const nextPoint = extractHistoryPoint(snap, now);
-    const nextPoints = appendHistoryPoint(this.points, nextPoint);
-    if (nextPoints !== this.points) {
-      this.points = nextPoints;
-      kv.put('history', this.points);
-      this.ledger.recordHistoryPoint(nextPoint);
+    const snapComplete = snap.total.rows.length > 0 && snap.problems.every((p) => p.rows.length > 0);
+    if (snapComplete) {
+      const nextPoint = extractHistoryPoint(snap, now);
+      const nextPoints = appendHistoryPoint(this.points, nextPoint);
+      if (nextPoints !== this.points) {
+        this.points = nextPoints;
+        kv.put('history', this.points);
+        this.ledger.recordHistoryPoint(nextPoint);
+      }
     }
 
     // 首次升级或空账本时，先初始化当前峰值基线（仅一次）
@@ -275,13 +323,16 @@ export class BoardHub extends DurableObject<Env> {
 
     // 始终保留多用例完整单题榜于内存（方便 /api/board/:slug 即时返回）
     for (const pb of snap.problems) {
-      if (pb.meta.visibleTestcases.length > INLINE_MAX_VISIBLE_CASES) {
+      if (pb.meta.visibleTestcases.length > INLINE_MAX_VISIBLE_CASES && pb.rows.length > 0 && !pb.casesDeferred) {
         this.fullProblems.set(pb.meta.slug, pb);
       }
     }
 
-    // 内容无实质变动：免 DO 写入、免 WS 大包广播，仅发轻量心跳帧
-    if (this.gz && this.digest && nextDigest === this.digest) {
+    const prevHadError = Boolean(prevSnap && (prevSnap.total.error || prevSnap.problems.some((p) => p.error || p.stale)));
+    const nextHasError = Boolean(snap.total.error || snap.problems.some((p) => p.error || p.stale));
+
+    // 内容无实质变动且错误状态未恢复/变化：免 DO 写入、免 WS 大包广播，仅发轻量心跳帧
+    if (this.gz && this.digest && nextDigest === this.digest && prevHadError === nextHasError) {
       this.checkedAt = now;
       this.lastPush = now;
       this.lastSnap = snap;
@@ -303,7 +354,6 @@ export class BoardHub extends DurableObject<Env> {
     }
 
     // 有变化：计算全量变动落 SQLite 账本 + 更新峰值表 + 沉淀全站异动流
-    const prevSnap = this.lastSnap ?? (this.gz ? await gunzipJson<Snapshot>(this.gz).catch(() => null) : null);
     if (prevSnap) {
       this.ledger.recordDiff(prevSnap, snap, now);
       const diffs = diffSnapshots(prevSnap, snap, now);
@@ -317,7 +367,7 @@ export class BoardHub extends DurableObject<Env> {
 
     // 若存在公开用例 >10 的第二批题目，将完整单题榜单独压缩落 SQLite，再对全局广播快照瘦身以严控 KV/WS 体积
     for (const pb of snap.problems) {
-      if (pb.meta.visibleTestcases.length > INLINE_MAX_VISIBLE_CASES) {
+      if (pb.meta.visibleTestcases.length > INLINE_MAX_VISIBLE_CASES && pb.rows.length > 0 && !pb.casesDeferred) {
         const pbGz = await gzip(JSON.stringify(pb));
         this.ctx.storage.sql.exec(
           'INSERT OR REPLACE INTO problem_board_cache (slug, at, gz) VALUES (?, ?, ?)',
@@ -432,7 +482,7 @@ async function readGlobalGzip(
         return { gz: cached.gz, via: 'hub' };
       }
       if (ageMs < HUB_STALE_MS) {
-        ctx.waitUntil(hub.refresh(true).then(() => undefined, () => undefined));
+        ctx.waitUntil(hub.refresh(false).then(() => undefined, () => undefined));
         return { gz: cached.gz, via: 'hub-stale' };
       }
     }
@@ -473,16 +523,19 @@ const edgeCache =
     const key = new Request(u.toString(), { method: 'GET' });
     const cache = caches.default;
 
-    if (!isForce(c)) {
+    const bypassEdge = isForce(c) || c.req.header(EDGE_REVALIDATE_HEADER) === '1';
+
+    if (!bypassEdge) {
       const hit = await cache.match(key);
       if (hit) {
         const age = Math.round((Date.now() - Number(hit.headers.get('x-data-at') || 0)) / 1000);
         if (age < staleSeconds) {
           if (age >= ttlSeconds) {
-            const refreshUrl = new URL(u);
-            refreshUrl.searchParams.set('force', '1');
+            // 仅通知边缘缓存回源更新 PoP 副本，绝不携带 force=1 绕过 BoardHub 的防重屏障
+            const revalHeaders = new Headers(c.req.raw.headers);
+            revalHeaders.set(EDGE_REVALIDATE_HEADER, '1');
             c.executionCtx.waitUntil(
-              Promise.resolve(app.fetch(new Request(refreshUrl, { headers: c.req.raw.headers }), c.env, c.executionCtx)).then(
+              Promise.resolve(app.fetch(new Request(u, { headers: revalHeaders }), c.env, c.executionCtx)).then(
                 () => undefined,
                 () => undefined,
               ),
@@ -562,6 +615,8 @@ app.use('*', async (c, next) => {
     contestId: c.env.CONTEST_ID,
     ttlMs: c.env.CACHE_TTL_MS,
     maxProblemPages: c.env.MAX_PROBLEM_PAGES,
+    concurrency: c.env.UPSTREAM_CONCURRENCY,
+    minIntervalMs: c.env.UPSTREAM_MIN_INTERVAL_MS,
   });
   await next();
 });
@@ -583,6 +638,8 @@ export default {
       contestId: env.CONTEST_ID,
       ttlMs: env.CACHE_TTL_MS,
       maxProblemPages: env.MAX_PROBLEM_PAGES,
+      concurrency: env.UPSTREAM_CONCURRENCY,
+      minIntervalMs: env.UPSTREAM_MIN_INTERVAL_MS,
     });
     ctx.waitUntil(hubOf(env).ensurePolling());
   },

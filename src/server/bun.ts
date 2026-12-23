@@ -89,11 +89,14 @@ function recordSnapshot(snap: Snapshot, now = Date.now()) {
   ledger.maybeArchiveBatch1(snap, now);
   const nextDigest = computeSnapshotDigest(snap);
   ledger.recordSubmissionTick(snap.contest.submissionCount, now);
-  const nextPoint = extractHistoryPoint(snap, now);
-  const nextPoints = appendHistoryPoint(historyPoints, nextPoint);
-  if (nextPoints !== historyPoints) {
-    historyPoints = nextPoints;
-    ledger.recordHistoryPoint(nextPoint);
+  const snapComplete = snap.total.rows.length > 0 && snap.problems.every((p) => p.rows.length > 0);
+  if (snapComplete) {
+    const nextPoint = extractHistoryPoint(snap, now);
+    const nextPoints = appendHistoryPoint(historyPoints, nextPoint);
+    if (nextPoints !== historyPoints) {
+      historyPoints = nextPoints;
+      ledger.recordHistoryPoint(nextPoint);
+    }
   }
   const changed = !latestDigest || nextDigest !== latestDigest;
   if (changed && latest) {
@@ -117,7 +120,11 @@ async function tick() {
   timer = null;
   try {
     const t0 = Date.now();
-    const snap = await getSnapshot({ force: true });
+    const snap = await getSnapshot({
+      force: true,
+      prevSnapshot: latest,
+      maxProblemsPerRefresh: latest ? 3 : undefined,
+    });
     const now = Date.now();
     lastRefreshMs = Math.max(1, now - t0);
     const changed = recordSnapshot(snap, now);
@@ -151,7 +158,11 @@ const api = createApi({
     if (!force && latest && Date.now() - Date.parse(latest.generatedAt) < PUSH_INTERVAL_MS + 5_000) {
       return { snap: compactSnapshotForWire(latest, INLINE_MAX_VISIBLE_CASES), via: 'push' };
     }
-    const snap = await getSnapshot({ force });
+    const snap = await getSnapshot({
+      force,
+      prevSnapshot: latest,
+      maxProblemsPerRefresh: latest ? 3 : undefined,
+    });
     recordSnapshot(snap);
     latest = snap;
     return { snap: compactSnapshotForWire(snap, INLINE_MAX_VISIBLE_CASES), via: 'upstream' };

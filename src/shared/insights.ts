@@ -501,6 +501,7 @@ export function diffSnapshots(prev: Snapshot, next: Snapshot, now = Date.now()):
   for (const pb of next.problems) {
     const oldPb = prevProbs.get(pb.meta.slug);
     if (!oldPb) {
+      if (pb.error || pb.rows.length === 0 || pb.meta.visibleTestcases.length === 0) continue;
       out.push({
         id: `rel:${pb.meta.slug}:new:${now}`,
         kind: 'release',
@@ -519,9 +520,12 @@ export function diffSnapshots(prev: Snapshot, next: Snapshot, now = Date.now()):
       continue;
     }
 
+    // 跳过因上游 429/异常导致的空榜或报错帧，防止空榜恢复时误报「0→5 放点」与全员「新上榜」
+    if (oldPb.error || pb.error || oldPb.rows.length === 0 || pb.rows.length === 0) continue;
+
     const oldVisLen = oldPb.meta.visibleTestcases.length;
     const nextVisLen = pb.meta.visibleTestcases.length;
-    const releasedNewCases = nextVisLen > oldVisLen;
+    const releasedNewCases = oldVisLen > 0 && nextVisLen > oldVisLen;
     if (releasedNewCases) {
       problemsWithRelease.add(pb.meta.slug);
       out.push({
@@ -652,8 +656,13 @@ export function diffSnapshots(prev: Snapshot, next: Snapshot, now = Date.now()):
   }
 
   // 2) 总榜分析：过滤因 tbest 或放点扩容导致的纯被动重算，仅保留真实提交 / 涨分 / 新上榜
+  const totalDiffSafe =
+    prev.total.rows.length > 0 && next.total.rows.length > 0 && !prev.total.error && !next.total.error;
+  const allProblemsValid =
+    prev.problems.every((p) => p.rows.length > 0 && !p.error) &&
+    next.problems.every((p) => p.rows.length > 0 && !p.error);
   const prevTotal = new Map(prev.total.rows.map((r) => [r.teamKey, r]));
-  for (const r of next.total.rows) {
+  if (totalDiffSafe) for (const r of next.total.rows) {
     const old = prevTotal.get(r.teamKey);
     if (!old) {
       if (r.score > 0) {
@@ -680,7 +689,7 @@ export function diffSnapshots(prev: Snapshot, next: Snapshot, now = Date.now()):
       r.submissionCount > old.submissionCount ||
       (r.latestSubmitAt != null && r.latestSubmitAt !== old.latestSubmitAt) ||
       r.passCount > old.passCount;
-    const crownSwung = r.leaderBonus !== old.leaderBonus;
+    const crownSwung = allProblemsValid && r.leaderBonus !== old.leaderBonus;
 
     if (problemsWithRelease.size > 0 && !didSubmit && !crownSwung) continue;
 

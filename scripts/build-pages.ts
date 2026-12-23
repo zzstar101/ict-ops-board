@@ -27,7 +27,7 @@ await Bun.write(`${OUT}/.nojekyll`, '');
 const t0 = performance.now();
 let snap: Snapshot;
 try {
-  snap = await getSnapshot({ force: true });
+  snap = await getSnapshot({ force: true, full: true });
 } catch (err) {
   console.error('✘ snapshot failed:', errMsg(err));
   process.exit(1);

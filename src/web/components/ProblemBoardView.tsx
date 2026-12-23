@@ -611,12 +611,17 @@ export function ProblemBoardView({
 
       {/* Problem Ranking Table */}
       <div className="editorial-panel overflow-hidden">
-        {board.error && (
-          <div className="border-b border-[var(--rule)] bg-[var(--gold-soft)] px-4 py-2 text-xs text-[var(--gold)]">
-            {board.stale ? '该题刷新受阻，暂显示上一版缓存：' : '该题抓取失败：'}
-            {board.error}
-          </div>
-        )}
+        {board.error &&
+          (!board.stale || board.rows.length === 0 || Date.now() - board.fetchedAt >= 180_000) && (
+            <div
+              className="border-b border-[var(--rule)] bg-[var(--gold-soft)] px-4 py-2 text-xs text-[var(--gold)]"
+              title={board.error}
+            >
+              {board.stale && board.rows.length > 0
+                ? `上游接口暂时限流波动，当前展示 ${Math.max(1, Math.round((Date.now() - board.fetchedAt) / 60_000))} 分钟前完整缓存，稍后自动恢复同步`
+                : `该题抓取失败：${board.error}`}
+            </div>
+          )}
         {board.truncated && (
           <div className="border-b border-[var(--rule)] bg-[var(--surface-muted)] px-4 py-2 text-xs text-[var(--ink-2)]">
             该题上榜队伍共 <span className="num font-semibold text-[var(--ink)]">{fmtInt(board.reportedTotal)}</span> 支，当前已拉取前{' '}

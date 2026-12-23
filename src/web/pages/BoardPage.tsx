@@ -214,12 +214,17 @@ export function BoardPage() {
           </div>
 
           <main className="mx-auto w-full max-w-[1360px] flex-1 space-y-4 px-3 py-3.5 sm:space-y-5 sm:px-6 sm:py-5">
-            {snap.total.error && (
-              <div className="rounded-lg border border-[var(--gold-border)] bg-[var(--gold-soft)] px-4 py-2.5 text-xs text-[var(--gold)]">
-                {snap.total.stale ? '上游刷新波动，当前展示上一份缓存：' : '总榜抓取失败：'}
-                {snap.total.error}
-              </div>
-            )}
+            {snap.total.error &&
+              (!snap.total.stale || snap.total.rows.length === 0 || Date.now() - snap.total.fetchedAt >= 180_000) && (
+                <div
+                  className="rounded-lg border border-[var(--gold-border)] bg-[var(--gold-soft)] px-4 py-2.5 text-xs text-[var(--gold)]"
+                  title={snap.total.error}
+                >
+                  {snap.total.stale && snap.total.rows.length > 0
+                    ? `上游接口暂时限流波动，当前展示 ${Math.max(1, Math.round((Date.now() - snap.total.fetchedAt) / 60_000))} 分钟前完整缓存，稍后自动恢复同步`
+                    : `总榜抓取失败：${snap.total.error}`}
+                </div>
+              )}
 
             <StarBar snap={snap} onOpenTeam={openTeam} onCompareTeams={openCompare} />
 

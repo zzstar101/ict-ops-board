@@ -626,6 +626,7 @@ export class ChangeLedger {
     this.markTracked(now);
     let updated = 0;
     for (const pb of snap.problems) {
+      if (pb.error || pb.rows.length === 0) continue;
       const slug = pb.meta.slug;
       const totalTc = pb.meta.totalTestcases;
       const visCount = pb.meta.visibleTestcases.length || 5;
@@ -702,6 +703,8 @@ export class ChangeLedger {
     for (const pb of next.problems) {
       const oldPb = prevProbMap.get(pb.meta.slug);
       if (!oldPb) continue;
+      // 跳过因上游 429/异常导致的空榜或带错误帧，彻底杜绝空榜↔恢复时批量写入假提交风暴
+      if (oldPb.rows.length === 0 || pb.rows.length === 0 || oldPb.error || pb.error) continue;
       const oldRows = new Map(oldPb.rows.map((r) => [r.teamKey, r]));
       const totalTc = pb.meta.totalTestcases;
       const prevVisCount = oldPb.meta.visibleTestcases.length;
@@ -802,8 +805,14 @@ export class ChangeLedger {
       }
     }
 
-    // 总榜变动：包含所有真实提交（含提交数增量）、榜首变化或单题产生变动
-    for (const r of next.total.rows) {
+    // 总榜变动：包含所有真实提交（含提交数增量）、榜首变化或单题产生变动（总榜异常或空榜时跳过）
+    const totalDiffSafe =
+      prev.total.rows.length > 0 && next.total.rows.length > 0 && !prev.total.error && !next.total.error;
+    const allProblemsValid =
+      prev.problems.every((p) => p.rows.length > 0 && !p.error) &&
+      next.problems.every((p) => p.rows.length > 0 && !p.error);
+
+    if (totalDiffSafe) for (const r of next.total.rows) {
       const old = prevTotalMap.get(r.teamKey);
       const subsDelta = old ? Math.max(0, r.submissionCount - old.submissionCount) : r.submissionCount;
       if (!old) {
@@ -813,7 +822,7 @@ export class ChangeLedger {
           subsDelta > 0 ||
           (r.latestSubmitAt != null && r.latestSubmitAt !== old.latestSubmitAt) ||
           r.passCount !== old.passCount;
-        const crownSwung = r.leaderBonus !== old.leaderBonus;
+        const crownSwung = allProblemsValid && r.leaderBonus !== old.leaderBonus;
         const scoreRose = r.score - old.score > 0.05;
         if (!didSubmit && !crownSwung && !scoreRose && !changedTeams.has(r.teamKey)) continue;
       }
