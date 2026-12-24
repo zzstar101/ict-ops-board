@@ -430,6 +430,7 @@ export interface StreamHeartbeat {
 /** 持久化变动行为意图标签 */
 export type ChangeSignal =
   | 'crown'
+  | 'revoked'
   | 'sandbag'
   | 'probe'
   | 'restore'
@@ -528,6 +529,10 @@ export interface TotalChangeRecord {
 export interface TeamHistoryPayload {
   ok: true;
   teamKey: string;
+  /** 队伍名称（用于已离榜队伍的只读历史视图展示） */
+  teamName?: string | null;
+  /** 若该队命中撤分 / 离榜观测记录，附带摘要 */
+  penalty?: PenaltyTeamRecord | null;
   pollIntervalSec: number;
   trackedSince: number | null;
   /** 该队今日（北京时间 00:00 起）已消耗提交次数 */
@@ -540,6 +545,97 @@ export interface TeamHistoryPayload {
   totalProblemChanges?: number;
   hasMore?: boolean;
   nextBeforeId?: number | null;
+}
+
+/** 撤分 / 离榜观测触发依据（严格基于公开榜单客观差分，不代表官方违规认定） */
+export type PenaltyTrigger =
+  | 'team_vanished'
+  | 'subs_rollback'
+  | 'problem_removed'
+  | 'time_rollback'
+  | 'peak_archive';
+
+/** 变动前单题成绩快照 */
+export interface PenaltyProblemSnapshot {
+  title: string;
+  difficulty: number;
+  score: number;
+  rank: number | null;
+}
+
+/** 单支队伍的撤分 / 离榜观察聚合记录 */
+export interface PenaltyTeamRecord {
+  teamKey: string;
+  teamName: string;
+  displayId: number | null;
+  firstDetectedAt: number;
+  lastDetectedAt: number;
+  triggers: PenaltyTrigger[];
+  /** 变动前总榜状态（上线前已离榜的存量回溯可能为 null） */
+  beforeRank: number | null;
+  beforeScore: number | null;
+  beforeWeightedScore: number | null;
+  beforePassCount: number | null;
+  beforeSubs: number | null;
+  /** 历史观测到的最高官方总分（含榜首奖励）与最高名次 */
+  peakTotalScore: number | null;
+  peakRank: number | null;
+  /** 按单题历史峰值汇总的最高基础加权分（不含榜首奖励） */
+  peakWeightedScore: number | null;
+  peakAt: number | null;
+  /** 最近一次变动发生后的即时状态 */
+  afterRank: number | null;
+  afterScore: number | null;
+  afterPassCount: number | null;
+  afterSubs: number | null;
+  /** 累计观测到的提交数净回退量 */
+  subsDropped: number;
+  /** 涉及算子题 slug 列表 */
+  affectedSlugs: string[];
+  /** 变动前或历史峰值的逐题成绩对照 */
+  beforeProblems: Record<string, PenaltyProblemSnapshot>;
+  note: string;
+  /** 基于当前实时快照计算的最新在榜状态 */
+  currentlyOnBoard: boolean;
+  currentRank: number | null;
+  currentScore: number | null;
+  currentPassCount: number | null;
+  currentSubs: number | null;
+  eventCount: number;
+}
+
+/** 单次撤分 / 离榜事件流水 */
+export interface PenaltyEventRecord {
+  id: number;
+  detectedAt: number;
+  teamKey: string;
+  teamName: string;
+  trigger: PenaltyTrigger;
+  beforeScore: number | null;
+  afterScore: number | null;
+  beforeRank: number | null;
+  afterRank: number | null;
+  subsDropped: number;
+  affectedSlugs: string[];
+  note: string;
+}
+
+/** /api/penalties 响应负载 */
+export interface PenaltiesPayload {
+  ok: true;
+  pollIntervalSec: number;
+  trackedSince: number | null;
+  totalTeams: number;
+  vanishedCount: number;
+  rollbackCount: number;
+  summary: {
+    medianPeakScore: number | null;
+    maxPeakScore: number | null;
+    medianBeforeScore: number | null;
+    totalSubsDropped: number;
+  };
+  teams: PenaltyTeamRecord[];
+  recentEvents: PenaltyEventRecord[];
 }
 
 /** 批次终榜归档元数据（用于 12-28 第一批封榜永久冻结） */

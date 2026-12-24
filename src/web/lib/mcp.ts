@@ -47,6 +47,11 @@ export const MCP_TOOLS = [
   {
     name: 'ict_team_history',
     title: '单支队伍逐题变动历史与观测峰值',
-    desc: '查询任意队伍的每题历次提交、分数与 est_hid 变动、异常状态切换（RE/TLE/WA/CE）、历史最高峰值及总分排名轨迹。',
+    desc: '查询任意队伍（含已离榜队伍）的每题历次提交、分数与 est_hid 变动、异常状态切换（RE/TLE/WA/CE）、历史最高峰值及总分排名轨迹。',
+  },
+  {
+    name: 'ict_list_penalties',
+    title: '成绩撤销 / 离榜观察榜',
+    desc: '列出基于 150s 公开榜单差分观测到的整队离榜、提交数净回退、单题记录移除、提交时间倒流与存量离榜队伍，附变动前总分与历史最高分。',
   },
 ] as const;

@@ -2,15 +2,16 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { fmtInt, fmtScore, fmtTime, timeAgo } from '../../shared/format.ts';
 import { recentActivity, type LiveChange } from '../../shared/insights.ts';
-import type { ChangeSignal, Snapshot } from '../../shared/types.ts';
+import type { ChangeSignal, PenaltiesPayload, Snapshot } from '../../shared/types.ts';
 import { clearUnreadAlerts } from '../lib/alerts.ts';
 import { fetchHistory, fetchRecentChanges } from '../lib/api.ts';
 import { useNow } from '../lib/hooks.ts';
 import { changesStore } from '../lib/live.tsx';
 import { useStars } from '../lib/stars.ts';
-import type { ActivityWindowParam } from '../router.tsx';
+import type { ActivitySubParam, ActivityWindowParam } from '../router.tsx';
+import { PenaltiesBoardPanel } from './PenaltiesBoardPanel.tsx';
 import { shortStatusLabel } from './ProblemBoardView.tsx';
-import { DifficultyBadge, EmptyState, RankMark, SignalBadge } from './ui.tsx';
+import { cx, DifficultyBadge, EmptyState, RankMark, SignalBadge } from './ui.tsx';
 
 const WINDOWS: readonly { id: ActivityWindowParam; label: string; ms: number; hours: number }[] = [
   { id: '1h', label: '近 1 小时', ms: 3600_000, hours: 1 },
@@ -21,6 +22,7 @@ const WINDOWS: readonly { id: ActivityWindowParam; label: string; ms: number; ho
 
 const SIGNAL_FILTERS: readonly { id: '' | ChangeSignal; label: string }[] = [
   { id: '', label: '全部信号' },
+  { id: 'revoked', label: '撤分回滚' },
   { id: 'sandbag', label: '藏分回撤' },
   { id: 'probe', label: '疑似 Probe' },
   { id: 'restore', label: '亮牌恢复' },
@@ -34,9 +36,13 @@ const SIGNAL_FILTERS: readonly { id: '' | ChangeSignal; label: string }[] = [
 
 export function ActivityPanel({
   snap,
+  sub,
   win,
   slug,
   onlyStarred,
+  penalties,
+  penaltiesLoading,
+  onSub,
   onWin,
   onSlug,
   onOnlyStarred,
@@ -45,9 +51,13 @@ export function ActivityPanel({
   onPickProblem,
 }: {
   snap: Snapshot;
+  sub: ActivitySubParam;
   win: ActivityWindowParam;
   slug: string;
   onlyStarred: boolean;
+  penalties?: PenaltiesPayload;
+  penaltiesLoading?: boolean;
+  onSub: (s: ActivitySubParam) => void;
   onWin: (w: ActivityWindowParam) => void;
   onSlug: (s: string) => void;
   onOnlyStarred: (v: boolean) => void;
@@ -141,9 +151,68 @@ export function ActivityPanel({
   }, [liveChanges, historyQuery.data?.events, now, windowMs, slug, onlyStarred, starSet]);
 
   const shownRadar = showAllRadar ? sandbagAlerts : sandbagAlerts.slice(0, 12);
+  const penaltyCount = penalties?.totalTeams ?? 0;
 
   return (
     <div className="space-y-4">
+      {/* Sub-view Switcher: Full Activity Ledger vs Penalties / Off-Board Watchlist */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-lg border border-[var(--rule)] bg-[var(--surface-muted)] p-0.5 text-xs">
+          <button
+            type="button"
+            onClick={() => onSub('feed')}
+            className={cx(
+              'cursor-pointer rounded-md px-3 py-1 font-medium transition-colors',
+              sub === 'feed' ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs' : 'text-[var(--ink-2)] hover:text-[var(--ink)]',
+            )}
+          >
+            全量行为追踪
+          </button>
+          <button
+            type="button"
+            onClick={() => onSub('penalties')}
+            className={cx(
+              'cursor-pointer rounded-md px-3 py-1 font-medium transition-colors',
+              sub === 'penalties' ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs' : 'text-[var(--ink-2)] hover:text-[var(--ink)]',
+            )}
+          >
+            撤分 / 离榜榜
+            {penaltyCount > 0 && (
+              <span
+                className={cx(
+                  'num ml-1.5 rounded px-1.5 py-0.5 text-[10px] leading-none',
+                  sub === 'penalties'
+                    ? 'bg-[var(--signal-soft)] font-semibold text-[var(--signal)]'
+                    : 'bg-[var(--paper)] text-[var(--ink-2)]',
+                )}
+              >
+                {penaltyCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {sub === 'feed' && penaltyCount > 0 && (
+          <button
+            type="button"
+            onClick={() => onSub('penalties')}
+            className="num cursor-pointer text-xs text-[var(--signal)] hover:underline"
+          >
+            查看 {penaltyCount} 支撤分 / 离榜队伍的变动前分数与历史最高分 →
+          </button>
+        )}
+      </div>
+
+      {sub === 'penalties' ? (
+        <PenaltiesBoardPanel
+          snap={snap}
+          data={penalties}
+          loading={Boolean(penaltiesLoading)}
+          onOpenTeamHistory={onOpenTeamHistory}
+          onPickProblem={onPickProblem}
+        />
+      ) : (
+        <>
       {/* Controls */}
       <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2.5">
         <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
@@ -490,6 +559,8 @@ export function ActivityPanel({
           </div>
         )}
       </section>
+        </>
+      )}
     </div>
   );
 }

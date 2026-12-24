@@ -21,11 +21,13 @@ export function TotalBoardTable({
   filter,
   mode,
   sandbagSuspects = [],
+  penaltiesCount = 0,
   onQuery,
   onFilter,
   onMode,
   onOpenTeam,
   onOpenTeamHistory,
+  onOpenPenalties,
   onPickProblem,
 }: {
   snap: Snapshot;
@@ -33,11 +35,13 @@ export function TotalBoardTable({
   filter: TotalFilterParam;
   mode: ViewMode;
   sandbagSuspects?: SandbagSuspectTeam[];
+  penaltiesCount?: number;
   onQuery: (q: string) => void;
   onFilter: (f: TotalFilterParam) => void;
   onMode: (m: ViewMode) => void;
   onOpenTeam: (teamKey: string) => void;
   onOpenTeamHistory?: (teamKey: string) => void;
+  onOpenPenalties?: () => void;
   onPickProblem: (slug: string) => void;
 }) {
   const [sortKey, setSortKey] = useState<TotalSortKey>('score');
@@ -188,6 +192,16 @@ export function TotalBoardTable({
                 {lbl}
               </button>
             ))}
+            {onOpenPenalties && (
+              <button
+                type="button"
+                onClick={onOpenPenalties}
+                title="查看基于公开榜单差分观测到的撤分 / 离榜队伍（含变动前分数与历史最高分）"
+                className="editorial-btn shrink-0 px-2.5 py-1 text-xs whitespace-nowrap text-[var(--signal)]"
+              >
+                撤分/离榜{penaltiesCount > 0 ? ` (${penaltiesCount})` : ''} ↗
+              </button>
+            )}
           </div>
         </div>
 

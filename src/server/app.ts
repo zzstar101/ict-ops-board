@@ -9,6 +9,7 @@ import type {
   HitEvent,
   OnlineInfo,
   OpsHealthStats,
+  PenaltiesPayload,
   ProblemBoard,
   Snapshot,
   StatsSummary,
@@ -45,6 +46,7 @@ export interface ApiOptions<E extends Env> {
     c: Context<E>,
     opts: { slug: string; teamKey: string; signal: string; limit: number; sinceMs: number; beforeId: number },
   ) => Promise<ChangesPayload>;
+  penalties?: (c: Context<E>, opts: { limit: number; eventLimit: number }) => Promise<PenaltiesPayload>;
   stats?: (c: Context<E>) => { backend: StatsBackend; key: string; ctx: HitContext } | null;
   online?: (c: Context<E>) => Promise<OnlineInfo>;
   opsStats?: (c: Context<E>) => Promise<OpsHealthStats>;
@@ -202,6 +204,30 @@ export function createApi<E extends Env = Env>(opts: ApiOptions<E>) {
       });
     }
     return c.json(await opts.recentChanges(c, { slug, teamKey, signal, limit, sinceMs, beforeId }));
+  });
+
+  api.get('/penalties', async (c) => {
+    const limit = Math.max(1, Math.min(500, Number(c.req.query('limit') || 200) || 200));
+    const eventLimit = Math.max(1, Math.min(200, Number(c.req.query('events') || 80) || 80));
+    if (!opts.penalties) {
+      return c.json<PenaltiesPayload>({
+        ok: true,
+        pollIntervalSec: 150,
+        trackedSince: null,
+        totalTeams: 0,
+        vanishedCount: 0,
+        rollbackCount: 0,
+        summary: {
+          medianPeakScore: null,
+          maxPeakScore: null,
+          medianBeforeScore: null,
+          totalSubsDropped: 0,
+        },
+        teams: [],
+        recentEvents: [],
+      });
+    }
+    return c.json(await opts.penalties(c, { limit, eventLimit }));
   });
 
   api.get('/archive/:batchId', async (c) => {

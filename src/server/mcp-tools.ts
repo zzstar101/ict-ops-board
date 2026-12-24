@@ -1,4 +1,4 @@
-// 公开只读 MCP 工具：8 个有界、免认证的查榜、行为追踪与分析工具。
+// 公开只读 MCP 工具：9 个有界、免认证的查榜、行为追踪与分析工具。
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { cadenceFromHistoryPoints, fmtHourRange } from '../shared/cadence.ts';
@@ -19,7 +19,7 @@ import {
   visibleEfficiencyOf,
 } from '../shared/insights.ts';
 import { BATCH2_TESTCASE_RELEASES, batchScheduleProgress, dailyTeamQuotaForTime } from '../shared/schedule.ts';
-import type { ChangesPayload, HistoryPayload, ProblemBoard, Snapshot, TeamHistoryPayload } from '../shared/types.ts';
+import type { ChangesPayload, HistoryPayload, PenaltiesPayload, ProblemBoard, Snapshot, TeamHistoryPayload } from '../shared/types.ts';
 import { getSnapshot } from './upstream.ts';
 
 export interface McpDataSource {
@@ -34,6 +34,7 @@ export interface McpDataSource {
     limit?: number;
     sinceMs?: number;
   }): Promise<ChangesPayload>;
+  getPenalties?(opts?: { limit?: number; eventLimit?: number }): Promise<PenaltiesPayload>;
   now?(): number;
 }
 
@@ -585,9 +586,9 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
           boardId: z.string().trim().max(60).optional().describe('可选算子 slug 过滤'),
           team: teamIdSchema.optional().describe('可选队伍过滤'),
           signal: z
-            .enum(['crown', 'sandbag', 'probe', 'restore', 'hidden_gain', 'visible_spike', 'case_drop', 'case_adapt', 'pb', 'new', 'submit'])
+            .enum(['crown', 'revoked', 'sandbag', 'probe', 'restore', 'hidden_gain', 'visible_spike', 'case_drop', 'case_adapt', 'pb', 'new', 'submit'])
             .optional()
-            .describe('可选行为意图信号过滤，例如 sandbag（藏分回撤）、probe（探测）或 case_drop/case_adapt（二批放点承压/适配）'),
+            .describe('可选行为意图信号过滤，例如 sandbag（藏分回撤）、revoked（撤分回滚）、probe（探测）或 case_drop/case_adapt（二批放点承压/适配）'),
           limit: z.number().int().min(1).max(100).default(30),
         })
         .strict(),
@@ -685,7 +686,19 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
       run(async () => {
         const snap = await source.getSnapshot();
         const at = now();
-        const teamKey = findTeamKey(snap, args.team);
+        let teamKey = findTeamKey(snap, args.team);
+        if (!teamKey && source.getPenalties) {
+          const pen = await source.getPenalties({ limit: 500, eventLimit: 1 }).catch(() => null);
+          const needle = args.team.trim();
+          const lower = needle.toLowerCase();
+          const hit = pen?.teams.find(
+            (t) =>
+              t.teamKey === needle ||
+              (t.displayId != null && String(t.displayId) === needle) ||
+              t.teamName.toLowerCase() === lower,
+          );
+          if (hit) teamKey = hit.teamKey;
+        }
         if (!teamKey) return { ok: false, status: 'not_found', team: args.team, message: '未找到该队伍' };
         const slugFilter = args.boardId ? args.boardId.toLowerCase() : '';
         if (slugFilter && !snap.problems.some((p) => p.meta.slug === slugFilter)) {
@@ -719,13 +732,71 @@ export function registerIctBoardTools(server: McpServer, source: McpDataSource =
                 todaySubs: hist.todaySubs ?? total.todaySubs ?? null,
                 dailyTeamQuota: hist.dailyTeamQuota ?? dailyTeamQuotaForTime(at).quota,
               }
-            : { teamKey },
+            : { teamKey, name: hist.teamName ?? null, offBoard: true },
+          ...(hist.penalty ? { penalty: hist.penalty } : {}),
           pollIntervalSec: hist.pollIntervalSec,
           trackedSince: safeIso(hist.trackedSince),
           observedPeakWeightedScore: Math.round(peakWeighted * 100) / 100,
           peaks: hist.peaks,
           totalChanges: hist.totalChanges,
           problemChanges: hist.problemChanges,
+        };
+      }),
+  );
+
+  server.registerTool(
+    'ict_list_penalties',
+    {
+      title: '查询成绩撤销 / 离榜观察榜',
+      description: '基于 150s 全量差分观测，列出整队离榜、累计提交净回退、单题记录移除、提交时间倒流或从历史峰值账本回溯出的已离榜队伍，返回变动前总分、历史最高分与当前状态（不代表官方违规认定）。',
+      inputSchema: z
+        .object({
+          query: z.string().trim().max(120).optional().describe('按队名或队伍 ID 关键词筛选'),
+          onlyVanished: z.boolean().optional().describe('仅看当前已不在公开总榜的队伍'),
+          limit: z.number().int().min(1).max(100).default(30),
+        })
+        .strict(),
+      outputSchema,
+      annotations,
+    },
+    (args) =>
+      run(async () => {
+        const snap = await source.getSnapshot();
+        const at = now();
+        const data = source.getPenalties
+          ? await source.getPenalties({ limit: 500, eventLimit: 40 })
+          : {
+              ok: true as const,
+              pollIntervalSec: 150,
+              trackedSince: null,
+              totalTeams: 0,
+              vanishedCount: 0,
+              rollbackCount: 0,
+              summary: { medianPeakScore: null, maxPeakScore: null, medianBeforeScore: null, totalSubsDropped: 0 },
+              teams: [],
+              recentEvents: [],
+            };
+        const tokens = (args.query ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+        let teams = data.teams;
+        if (args.onlyVanished) teams = teams.filter((t) => !t.currentlyOnBoard);
+        if (tokens.length) {
+          teams = teams.filter((t) => {
+            const hay = `${t.teamName} ${t.displayId ?? ''} ${t.teamKey}`.toLowerCase();
+            return tokens.every((tok) => hay.includes(tok));
+          });
+        }
+        return {
+          ok: true,
+          status: teams.length ? 'ok' : 'empty',
+          meta: buildMeta(snap.total.fetchedAt, snap.total.stale, snap.total.error, at, snap.generatedAt),
+          trackedSince: safeIso(data.trackedSince),
+          totalTeams: data.totalTeams,
+          vanishedCount: data.vanishedCount,
+          rollbackCount: data.rollbackCount,
+          matchedCount: teams.length,
+          summary: data.summary,
+          teams: teams.slice(0, args.limit),
+          recentEvents: data.recentEvents.slice(0, 20),
         };
       }),
   );

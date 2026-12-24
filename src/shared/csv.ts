@@ -1,6 +1,6 @@
 // 榜单 → CSV（UTF-8 BOM + RFC 4180 CRLF + Excel 公式注入防护；服务端与前端降级模式共用）
 import { problemScoringScope, visibleEfficiencyOf } from './insights.ts';
-import type { ProblemBoard, ProblemRow, TotalRow } from './types.ts';
+import type { PenaltyTeamRecord, ProblemBoard, ProblemRow, TotalRow } from './types.ts';
 
 const esc = (v: unknown) => {
   const s = v == null ? '' : String(v);
@@ -93,6 +93,55 @@ export function problemRowsToCsv(board: ProblemBoard, rows: ProblemRow[] = board
         r.submittedAt ?? '',
         ...tcCells,
         r.teamId ?? r.teamKey,
+      ]
+        .map(esc)
+        .join(','),
+    );
+  }
+  return '\ufeff' + lines.join('\r\n') + '\r\n';
+}
+
+export function penaltyTeamsToCsv(rows: PenaltyTeamRecord[]): string {
+  const head = [
+    'teamName',
+    'teamDisplayId',
+    'status',
+    'triggers',
+    'beforeRank',
+    'beforeScore',
+    'peakTotalScore',
+    'peakRank',
+    'peakWeightedScore',
+    'currentRank',
+    'currentScore',
+    'subsDropped',
+    'affectedProblems',
+    'eventCount',
+    'lastDetectedAt',
+    'note',
+    'teamKey',
+  ];
+  const lines = [head.map(esc).join(',')];
+  for (const r of rows) {
+    lines.push(
+      [
+        safeText(r.teamName),
+        r.displayId ?? '',
+        r.currentlyOnBoard ? 'on_board' : 'off_board',
+        r.triggers.join('|'),
+        r.beforeRank ?? '',
+        r.beforeScore ?? '',
+        r.peakTotalScore ?? '',
+        r.peakRank ?? '',
+        r.peakWeightedScore ?? '',
+        r.currentRank ?? '',
+        r.currentScore ?? '',
+        r.subsDropped,
+        r.affectedSlugs.join('|'),
+        r.eventCount,
+        new Date(r.lastDetectedAt).toISOString(),
+        safeText(r.note),
+        r.teamKey,
       ]
         .map(esc)
         .join(','),

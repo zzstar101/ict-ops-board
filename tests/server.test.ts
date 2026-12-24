@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createApi } from '../src/server/app.ts';
-import { totalRowsToCsv, problemRowsToCsv } from '../src/server/csv.ts';
+import { penaltyTeamsToCsv, totalRowsToCsv, problemRowsToCsv } from '../src/shared/csv.ts';
 import { memoryKV, VisitStats } from '../src/server/visits.ts';
 import type { Snapshot } from '../src/shared/types.ts';
 import { enrichTotalWithProblems, rankProblemRows, rankTotalRows } from '../src/server/upstream.ts';
@@ -133,6 +133,44 @@ describe('HTTP API, CSV & MCP integration', () => {
     expect(probCsv).toContain('visibleEffPct,estHid,hiddenDelta');
     expect(probCsv).toContain('case1_us,case1_ratio');
     expect(probCsv).toContain('3.55,1.014');
+
+    const penCsv = penaltyTeamsToCsv([
+      {
+        teamKey: 'team-x',
+        teamName: '=badteam',
+        displayId: 9001,
+        firstDetectedAt: Date.parse('2026-12-20T08:00:00.000Z'),
+        lastDetectedAt: Date.parse('2026-12-20T08:05:00.000Z'),
+        triggers: ['team_vanished'],
+        beforeRank: 4,
+        beforeScore: 1750.5,
+        beforeWeightedScore: 1720.5,
+        beforePassCount: 10,
+        beforeSubs: 420,
+        peakTotalScore: 1890.25,
+        peakRank: 2,
+        peakWeightedScore: 1860.25,
+        peakAt: Date.parse('2026-12-19T10:00:00.000Z'),
+        afterRank: null,
+        afterScore: null,
+        afterPassCount: null,
+        afterSubs: null,
+        subsDropped: 420,
+        affectedSlugs: ['concatd'],
+        beforeProblems: { concatd: { title: 'ConcatD', difficulty: 3, score: 92.5, rank: 1 } },
+        note: '连续多帧从公开总榜消失',
+        currentlyOnBoard: false,
+        currentRank: null,
+        currentScore: null,
+        currentPassCount: null,
+        currentSubs: null,
+        eventCount: 1,
+      },
+    ]);
+    expect(penCsv.startsWith('\ufeff')).toBe(true);
+    expect(penCsv).toContain("'=badteam");
+    expect(penCsv).toContain('team_vanished');
+    expect(penCsv).toContain('1890.25');
   });
 
   test('health, snapshot, stats auth, and stateless MCP work end-to-end', async () => {
@@ -228,6 +266,54 @@ describe('HTTP API, CSV & MCP integration', () => {
       changes: teamHistoryFixture.problemChanges,
       sandbagAlerts: [],
     };
+    const penaltiesFixture = {
+      ok: true as const,
+      pollIntervalSec: 150,
+      trackedSince: Date.parse('2026-11-25T08:00:00.000Z'),
+      totalTeams: 1,
+      vanishedCount: 1,
+      rollbackCount: 0,
+      summary: {
+        medianPeakScore: 1890.25,
+        maxPeakScore: 1890.25,
+        medianBeforeScore: 1750.5,
+        totalSubsDropped: 420,
+      },
+      teams: [
+        {
+          teamKey: 'team-vanished',
+          teamName: 'GhostTeam',
+          displayId: 9001,
+          firstDetectedAt: Date.parse('2026-11-25T08:00:00.000Z'),
+          lastDetectedAt: Date.parse('2026-11-25T08:05:00.000Z'),
+          triggers: ['team_vanished' as const],
+          beforeRank: 4,
+          beforeScore: 1750.5,
+          beforeWeightedScore: 1720.5,
+          beforePassCount: 10,
+          beforeSubs: 420,
+          peakTotalScore: 1890.25,
+          peakRank: 2,
+          peakWeightedScore: 1860.25,
+          peakAt: Date.parse('2026-11-25T07:00:00.000Z'),
+          afterRank: null,
+          afterScore: null,
+          afterPassCount: null,
+          afterSubs: null,
+          subsDropped: 420,
+          affectedSlugs: ['concatd'],
+          beforeProblems: { concatd: { title: 'ConcatD', difficulty: 3, score: 92.5, rank: 1 } },
+          note: '连续多帧从公开总榜消失',
+          currentlyOnBoard: false,
+          currentRank: null,
+          currentScore: null,
+          currentPassCount: null,
+          currentSubs: null,
+          eventCount: 1,
+        },
+      ],
+      recentEvents: [],
+    };
     const opsFixture = {
       pollIntervalSec: 150,
       pushIntervalSec: 30,
@@ -269,15 +355,33 @@ describe('HTTP API, CSV & MCP integration', () => {
             }
           : null,
       history: async () => historyFixture,
-      teamHistory: async () => teamHistoryFixture,
+      teamHistory: async (_c, key) =>
+        key === 'team-vanished'
+          ? {
+              ...teamHistoryFixture,
+              teamKey: 'team-vanished',
+              teamName: 'GhostTeam',
+              penalty: penaltiesFixture.teams[0],
+            }
+          : teamHistoryFixture,
       recentChanges: async () => changesFixture,
+      penalties: async () => penaltiesFixture,
       opsStats: async () => opsFixture,
       stats: () => ({ backend: stats, key: 'secret-key', ctx: { ua: 'Mozilla/5.0', ip: '1.2.3.4', geo: 'CN' } }),
       mcpSource: {
         getSnapshot: async () => snap,
         getHistory: async () => historyFixture,
-        getTeamHistory: async () => teamHistoryFixture,
+        getTeamHistory: async (key) =>
+          key === 'team-vanished'
+            ? {
+                ...teamHistoryFixture,
+                teamKey: 'team-vanished',
+                teamName: 'GhostTeam',
+                penalty: penaltiesFixture.teams[0],
+              }
+            : teamHistoryFixture,
         getRecentChanges: async () => changesFixture,
+        getPenalties: async () => penaltiesFixture,
         now: () => Date.parse('2026-11-25T09:01:00.000Z'),
       },
     });
@@ -316,6 +420,14 @@ describe('HTTP API, CSV & MCP integration', () => {
     const changesBody = (await changesRes.json()) as any;
     expect(changesBody.ok).toBe(true);
     expect(changesBody.changes).toHaveLength(1);
+
+    const penRes = await api.request('/api/penalties');
+    expect(penRes.status).toBe(200);
+    const penBody = (await penRes.json()) as any;
+    expect(penBody.ok).toBe(true);
+    expect(penBody.totalTeams).toBe(1);
+    expect(penBody.teams[0].teamName).toBe('GhostTeam');
+    expect(penBody.teams[0].peakTotalScore).toBe(1890.25);
 
     const archiveRes = await api.request('/api/archive/batch1');
     expect(archiveRes.status).toBe(200);
@@ -356,6 +468,7 @@ describe('HTTP API, CSV & MCP integration', () => {
         'ict_compare_teams',
         'ict_get_team',
         'ict_list_boards',
+        'ict_list_penalties',
         'ict_query_leaderboard',
         'ict_recent_activity',
         'ict_team_history',
@@ -395,6 +508,19 @@ describe('HTTP API, CSV & MCP integration', () => {
       expect(thData.ok).toBe(true);
       expect(thData.peaks).toHaveLength(1);
       expect(thData.problemChanges[0].signal).toBe('crown');
+
+      const penToolRes = await client.callTool({ name: 'ict_list_penalties', arguments: { onlyVanished: true } });
+      const penToolData = penToolRes.structuredContent as any;
+      expect(penToolData.ok).toBe(true);
+      expect(penToolData.totalTeams).toBe(1);
+      expect(penToolData.teams[0].teamName).toBe('GhostTeam');
+
+      // Can also query history of a vanished off-board team via ict_team_history!
+      const ghostHistRes = await client.callTool({ name: 'ict_team_history', arguments: { team: 'GhostTeam' } });
+      const ghostHistData = ghostHistRes.structuredContent as any;
+      expect(ghostHistData.ok).toBe(true);
+      expect(ghostHistData.team.offBoard).toBe(true);
+      expect(ghostHistData.penalty.beforeScore).toBe(1750.5);
     } finally {
       await client.close();
     }

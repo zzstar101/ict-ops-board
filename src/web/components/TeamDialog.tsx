@@ -14,7 +14,7 @@ import { fetchProblemBoard, fetchTeamHistory } from '../lib/api.ts';
 import { useStars } from '../lib/stars.ts';
 import type { TeamPanel } from '../router.tsx';
 import { shortStatusLabel } from './ProblemBoardView.tsx';
-import { BatchBadge, CaseHeatmapStrip, CrownPill, cx, DifficultyBadge, RankMark, SignalBadge, StarButton } from './ui.tsx';
+import { BatchBadge, CaseHeatmapStrip, CrownPill, cx, DifficultyBadge, PenaltyTriggerBadge, RankMark, SignalBadge, StarButton } from './ui.tsx';
 
 export function TeamDialog({
   snap,
@@ -257,17 +257,97 @@ export function TeamDialog({
       onClose={onClose}
       onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}
       className="m-auto max-h-[min(92dvh,900px)] w-[min(960px,calc(100vw-1.5rem))] rounded-xl border border-[var(--rule-strong)] bg-[var(--surface)] p-0 text-[var(--ink)] shadow-2xl max-sm:mb-0 max-sm:mt-auto max-sm:h-[92dvh] max-sm:max-h-[92dvh] max-sm:w-full max-sm:max-w-none max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:border-x-0 max-sm:border-b-0"
-      aria-label={total ? `${total.name} 全题诊断` : '队伍详情'}
+      aria-label={total ? `${total.name} 全题诊断` : mergedTeamHistory?.teamName ? `${mergedTeamHistory.teamName} 历史档案` : '队伍详情'}
     >
       {!total ? (
-        <div className="p-8 text-center text-sm text-[var(--ink-2)]">
-          当前快照中找不到该队伍
-          <div className="mt-4">
-            <form method="dialog">
-              <button className="editorial-btn">关闭</button>
-            </form>
+        historyQuery.isLoading ? (
+          <div className="p-8 text-center text-sm text-[var(--ink-2)]">
+            正在从历史账本检索该队伍记录…
+            <div className="mt-4">
+              <form method="dialog">
+                <button data-autofocus className="editorial-btn px-3 py-1 text-xs">
+                  关闭
+                </button>
+              </form>
+            </div>
           </div>
-        </div>
+        ) : mergedTeamHistory &&
+          (mergedTeamHistory.penalty ||
+            mergedTeamHistory.peaks.length > 0 ||
+            mergedTeamHistory.problemChanges.length > 0 ||
+            mergedTeamHistory.totalChanges.length > 0) ? (
+          <div className="flex h-full max-h-[inherit] flex-col">
+            <header className="shrink-0 border-b border-[var(--rule)] px-3.5 pt-2.5 pb-3 sm:px-5 sm:pt-4">
+              <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-[var(--rule-strong)] sm:hidden" aria-hidden="true" />
+              <div className="flex items-start justify-between gap-2.5 sm:gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--signal)]">
+                      已离榜
+                    </span>
+                    <h2 className="truncate text-lg font-semibold tracking-tight text-[var(--ink)]">
+                      {mergedTeamHistory.teamName || mergedTeamHistory.penalty?.teamName || teamKey}
+                    </h2>
+                    {mergedTeamHistory.penalty?.triggers.map((tr) => (
+                      <PenaltyTriggerBadge key={tr} trigger={tr} />
+                    ))}
+                  </div>
+                  <div className="num mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--ink-3)]">
+                    <span>
+                      {mergedTeamHistory.penalty?.displayId != null
+                        ? `Team ID ${mergedTeamHistory.penalty.displayId}`
+                        : teamKey}
+                    </span>
+                    {mergedTeamHistory.penalty?.beforeSubs != null && (
+                      <span>· 离榜前累计提交 {fmtInt(mergedTeamHistory.penalty.beforeSubs)} 次</span>
+                    )}
+                    <span>· 历史账本只读档案（当前已不在公开总榜）</span>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button type="button" onClick={copyShareUrl} className="editorial-btn px-2.5 py-1 text-xs">
+                    {copiedLink ? '已复制链接' : '分享'}
+                  </button>
+                  <form method="dialog" className="contents">
+                    <button data-autofocus className="editorial-btn px-2.5 py-1 text-xs" aria-label="关闭">
+                      ✕
+                    </button>
+                  </form>
+                </div>
+              </div>
+            </header>
+            <div className="safe-pb flex-1 overflow-y-auto px-3.5 py-3.5 sm:px-5 sm:py-4">
+              <TeamHistoryTab
+                snap={snap}
+                total={null}
+                data={mergedTeamHistory}
+                loading={false}
+                hasMore={Boolean(historyQuery.hasNextPage)}
+                loadingMore={historyQuery.isFetchingNextPage}
+                onLoadMore={() => void historyQuery.fetchNextPage()}
+                histSlug={histSlug}
+                histSig={histSig}
+                onHistSlug={setHistSlug}
+                onHistSig={setHistSig}
+                onPickProblem={(slug) => {
+                  onClose();
+                  onPickProblem(slug);
+                }}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="p-8 text-center text-sm text-[var(--ink-2)]">
+            当前快照与历史账本中均找不到该队伍
+            <div className="mt-4">
+              <form method="dialog">
+                <button data-autofocus className="editorial-btn">
+                  关闭
+                </button>
+              </form>
+            </div>
+          </div>
+        )
       ) : (
         <div className="flex h-full max-h-[inherit] flex-col">
           {/* Header */}
@@ -280,6 +360,16 @@ export function TeamDialog({
                   <h2 className="truncate text-lg font-semibold tracking-tight text-[var(--ink)]">{total.name}</h2>
                   <StarButton on={isStarred(total.teamKey)} onClick={() => toggle(total.teamKey)} label={total.name} />
                   <CrownPill bonus={total.leaderBonus} count={total.leaderCount} />
+                  {mergedTeamHistory?.penalty && (
+                    <button
+                      type="button"
+                      onClick={() => onPanelChange('hist')}
+                      title={mergedTeamHistory.penalty.note}
+                      className="cursor-pointer rounded border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-[var(--signal)] hover:underline"
+                    >
+                      有撤分记录
+                    </button>
+                  )}
                 </div>
                 <div className="num mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--ink-3)]">
                   <span>{total.displayId != null ? `Team ID ${total.displayId}` : total.teamId}</span>
@@ -1387,7 +1477,7 @@ function TeamHistoryTab({
   onPickProblem,
 }: {
   snap: Snapshot;
-  total: NonNullable<ReturnType<typeof diagnoseTeam>['total']>;
+  total: ReturnType<typeof diagnoseTeam>['total'];
   data: Awaited<ReturnType<typeof fetchTeamHistory>> | undefined;
   loading: boolean;
   hasMore: boolean;
@@ -1402,6 +1492,7 @@ function TeamHistoryTab({
   const peaks = data?.peaks ?? [];
   const totalChanges = data?.totalChanges ?? [];
   const rawChanges = data?.problemChanges ?? [];
+  const penalty = data?.penalty ?? null;
 
   const filteredChanges = useMemo(() => {
     return rawChanges.filter((c) => {
@@ -1418,7 +1509,7 @@ function TeamHistoryTab({
     const pullbacks: { title: string; slug: string; difficulty: number; currentScore: number; status: string; peakScore: number | null }[] = [];
 
     for (const pb of snap.problems) {
-      const cell = total.problems[pb.meta.slug];
+      const cell = total?.problems[pb.meta.slug];
       const curScore = cell?.score ?? 0;
       const curStatus = cell?.status ?? (curScore > 0 ? 'Pass' : '未提交');
       const pk = peakBySlug.get(pb.meta.slug);
@@ -1426,7 +1517,7 @@ function TeamHistoryTab({
       estPeakWeighted += bestScore * pb.meta.difficulty;
 
       // 仅对有效 Pass 却明显低于观测峰值的题目提示藏分回撤，排除 CE/WA/RE/TLE 报错提交
-      if (pk && curScore > 0 && curStatus === 'Pass' && pk.peakScore - curScore >= 10) {
+      if (total && pk && curScore > 0 && curStatus === 'Pass' && pk.peakScore - curScore >= 10) {
         pullbacks.push({
           title: pb.meta.title,
           slug: pb.meta.slug,
@@ -1438,26 +1529,87 @@ function TeamHistoryTab({
       }
     }
 
+    // 若账本里存在当前快照以外的历史题峰值（如跨批次），一并计入加权峰值
+    const snapSlugs = new Set(snap.problems.map((p) => p.meta.slug));
+    for (const pk of peaks) {
+      if (!snapSlugs.has(pk.slug) && pk.peakScore > 0) {
+        estPeakWeighted += pk.peakScore * pk.difficulty;
+      }
+    }
+
     return {
       estPeakWeighted: Math.round(estPeakWeighted * 100) / 100,
-      hiddenGap: Math.max(0, Math.round((estPeakWeighted - total.weightedScore) * 100) / 100),
+      hiddenGap: total ? Math.max(0, Math.round((estPeakWeighted - total.weightedScore) * 100) / 100) : 0,
       pullbacks,
     };
   }, [peaks, snap.problems, total]);
 
   return (
     <div className="space-y-4">
+      {/* Penalty / Off-board Objective Notice */}
+      {penalty && (
+        <div className="rounded-lg border border-[var(--signal-border)] bg-[var(--signal-surface)] px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-[var(--signal)]">观测到撤分 / 离榜记录</span>
+              {penalty.triggers.map((tr) => (
+                <PenaltyTriggerBadge key={tr} trigger={tr} />
+              ))}
+              {penalty.subsDropped > 0 && (
+                <span className="num rounded bg-[var(--surface)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--signal)]">
+                  提交 −{fmtInt(penalty.subsDropped)}
+                </span>
+              )}
+            </div>
+            <span className="num text-[11px] text-[var(--ink-3)]" title={fmtTime(penalty.lastDetectedAt, true)}>
+              最近观测：{fmtTime(penalty.lastDetectedAt)} ({timeAgo(penalty.lastDetectedAt)})
+            </span>
+          </div>
+          <div className="num mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-[var(--ink-2)]">
+            <span>
+              变动前总分：
+              <strong className="text-[var(--ink)]">
+                {penalty.beforeScore != null ? fmtScore(penalty.beforeScore) : '—（上线前离榜）'}
+              </strong>
+              {penalty.beforeRank != null && <span className="ml-1 text-[var(--ink-3)]">(#{penalty.beforeRank})</span>}
+            </span>
+            <span>
+              历史最高分：
+              <strong className="text-[var(--signal)]">
+                {fmtScore(penalty.peakTotalScore ?? penalty.peakWeightedScore)}
+              </strong>
+              {penalty.peakRank != null ? (
+                <span className="ml-1 text-[var(--ink-3)]">(曾 #{penalty.peakRank})</span>
+              ) : penalty.peakTotalScore == null && penalty.peakWeightedScore != null ? (
+                <span className="ml-1 text-[var(--ink-3)]">(逐题峰值加权)</span>
+              ) : null}
+            </span>
+          </div>
+          {penalty.note && <div className="mt-1 text-[11px] text-[var(--ink-3)]">{penalty.note}</div>}
+        </div>
+      )}
+
       {/* Tracking Banner & Peak vs Current Comparison */}
       <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--rule)] bg-[var(--paper)] p-3.5 sm:grid-cols-3">
         <div>
-          <div className="text-[11px] text-[var(--ink-3)]">观测峰值基础加权分</div>
+          <div className="text-[11px] text-[var(--ink-3)]">
+            {total ? '观测峰值基础加权分' : '观测历史最高分'}
+          </div>
           <div className="num mt-0.5 flex items-baseline gap-1.5 text-xl font-semibold text-[var(--ink)]">
-            <span>{fmtScore(peakSummary.estPeakWeighted)}</span>
-            {peakSummary.hiddenGap >= 1 && (
+            <span>
+              {total
+                ? fmtScore(peakSummary.estPeakWeighted)
+                : fmtScore(penalty?.peakTotalScore ?? penalty?.peakWeightedScore ?? peakSummary.estPeakWeighted)}
+            </span>
+            {total && peakSummary.hiddenGap >= 1 && (
               <span className="text-xs font-semibold text-[var(--signal)]">+{fmtScore(peakSummary.hiddenGap)} 未亮牌</span>
             )}
           </div>
-          <div className="num text-[11px] text-[var(--ink-3)]">当前基础分 {fmtScore(total.weightedScore)}</div>
+          <div className="num text-[11px] text-[var(--ink-3)]">
+            {total
+              ? `当前基础分 ${fmtScore(total.weightedScore)}`
+              : `逐题峰值加权 ${fmtScore(peakSummary.estPeakWeighted)}${penalty?.beforeScore != null ? ` · 离榜前 ${fmtScore(penalty.beforeScore)}` : ''}`}
+          </div>
         </div>
         <div>
           <div className="text-[11px] text-[var(--ink-3)]">已捕捉真实变动</div>
@@ -1470,12 +1622,18 @@ function TeamHistoryTab({
           </div>
         </div>
         <div>
-          <div className="text-[11px] text-[var(--ink-3)]">异常回撤 / 疑似藏分题</div>
-          <div className="num mt-0.5 text-xl font-semibold text-[var(--signal)]">{peakSummary.pullbacks.length} 题</div>
           <div className="text-[11px] text-[var(--ink-3)]">
-            {peakSummary.pullbacks.length > 0
-              ? peakSummary.pullbacks.map((p) => p.title).join('、')
-              : '当前各题均接近历史峰值'}
+            {total ? '异常回撤 / 疑似藏分题' : '账本留存峰值题数'}
+          </div>
+          <div className="num mt-0.5 text-xl font-semibold text-[var(--signal)]">
+            {total ? `${peakSummary.pullbacks.length} 题` : `${peaks.length} 题`}
+          </div>
+          <div className="text-[11px] text-[var(--ink-3)]">
+            {total
+              ? peakSummary.pullbacks.length > 0
+                ? peakSummary.pullbacks.map((p) => p.title).join('、')
+                : '当前各题均接近历史峰值'
+              : '点击下方算子卡片可筛选对应变动流水'}
           </div>
         </div>
       </div>
@@ -1497,8 +1655,9 @@ function TeamHistoryTab({
       {peaks.length > 0 && (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
           {peaks.map((pk) => {
-            const cur = total.problems[pk.slug]?.score ?? 0;
-            const dropped = pk.peakScore - cur >= 8;
+            const cur = total?.problems[pk.slug]?.score ?? 0;
+            const dropped = Boolean(total && pk.peakScore - cur >= 8);
+            const beforeCell = penalty?.beforeProblems[pk.slug];
             return (
               <button
                 key={pk.slug}
@@ -1518,11 +1677,19 @@ function TeamHistoryTab({
                   <span className="num text-[10px] text-[var(--ink-3)]">×{pk.difficulty}</span>
                 </div>
                 <div className="num mt-0.5 flex items-baseline justify-between">
-                  <span className={dropped ? 'font-semibold text-[var(--signal)]' : 'font-semibold text-[var(--ink)]'}>
+                  <span className={dropped || !total ? 'font-semibold text-[var(--signal)]' : 'font-semibold text-[var(--ink)]'}>
                     峰 {fmtScore(pk.peakScore)}
                   </span>
                   <span className="text-[10px] text-[var(--ink-3)]">
-                    {pk.peakEstHid != null ? `隐 ${pk.peakEstHid.toFixed(1)}` : `现 ${cur.toFixed(1)}`}
+                    {!total && beforeCell
+                      ? `前 ${beforeCell.score.toFixed(1)}`
+                      : pk.peakEstHid != null
+                        ? `隐 ${pk.peakEstHid.toFixed(1)}`
+                        : total
+                          ? `现 ${cur.toFixed(1)}`
+                          : pk.peakRank != null
+                            ? `#${pk.peakRank}`
+                            : '—'}
                   </span>
                 </div>
               </button>
@@ -1540,6 +1707,7 @@ function TeamHistoryTab({
           {(
             [
               ['', '全部'],
+              ['revoked', '撤分回滚'],
               ['sandbag', '藏分回撤'],
               ['probe', '疑似 Probe'],
               ['restore', '亮牌恢复'],

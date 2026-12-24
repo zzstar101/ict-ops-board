@@ -18,6 +18,9 @@ export type TeamPanel = (typeof TEAM_PANELS)[number];
 export const ACTIVITY_WINDOWS = ['1h', '6h', '24h', '7d'] as const;
 export type ActivityWindowParam = (typeof ACTIVITY_WINDOWS)[number];
 
+export const ACTIVITY_SUBS = ['feed', 'penalties'] as const;
+export type ActivitySubParam = (typeof ACTIVITY_SUBS)[number];
+
 export interface BoardSearch {
   tab?: Tab;
   /** 单题算子 slug，例如 concatd */
@@ -36,6 +39,8 @@ export interface BoardSearch {
   filter?: Exclude<TotalFilterParam, 'all'>;
   /** 近期动态时间窗：默认 24h 省略 */
   win?: ActivityWindowParam;
+  /** 近期动态子视图：默认 feed 省略，penalties 时展示撤分/离榜榜 */
+  asub?: 'penalties';
   /** 近期动态算子筛选 */
   aop?: string;
   /** 近期动态仅看关注 */
@@ -83,6 +88,7 @@ export const boardRoute = createRoute({
       view: s.view === 'matrix' ? 'matrix' : undefined,
       filter,
       win,
+      asub: s.asub === 'penalties' ? 'penalties' : undefined,
       aop: str(s.aop),
       starred: s.starred === '1' ? '1' : undefined,
     };

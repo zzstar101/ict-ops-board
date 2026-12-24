@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { ChangeSignal, ProblemBatch } from '../../shared/types.ts';
+import type { ChangeSignal, PenaltyTrigger, ProblemBatch } from '../../shared/types.ts';
 
 export const cx = (...xs: (string | false | null | undefined)[]) => xs.filter(Boolean).join(' ');
 
@@ -146,6 +146,10 @@ export const SIGNAL_META: Record<ChangeSignal, { label: string; tone: string }> 
     label: '👑 夺冠',
     tone: 'border-[var(--signal-border)] bg-[var(--signal-soft)] text-[var(--signal)] font-semibold',
   },
+  revoked: {
+    label: '撤分回滚',
+    tone: 'border-[var(--signal-border)] bg-[var(--signal-soft)] text-[var(--signal)] font-semibold',
+  },
   sandbag: {
     label: '藏分回撤',
     tone: 'border-[var(--signal-border)] bg-[var(--signal-soft)] text-[var(--signal)] font-semibold',
@@ -192,6 +196,46 @@ export function SignalBadge({ signal }: { signal: ChangeSignal }) {
   const m = SIGNAL_META[signal] ?? SIGNAL_META.submit;
   return (
     <span className={cx('inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] leading-none', m.tone)}>
+      {m.label}
+    </span>
+  );
+}
+
+export const PENALTY_TRIGGER_META: Record<PenaltyTrigger, { label: string; tone: string; hint: string }> = {
+  team_vanished: {
+    label: '整队离榜',
+    tone: 'border-[var(--signal-border)] bg-[var(--signal-soft)] text-[var(--signal)] font-semibold',
+    hint: '连续多帧健康快照中从公开总榜彻底消失',
+  },
+  subs_rollback: {
+    label: '提交回退',
+    tone: 'border-[var(--signal-border)] bg-[var(--signal-soft)] text-[var(--signal)] font-semibold',
+    hint: '公开总榜累计提交数净下降（上游作废/清理历史提交）',
+  },
+  problem_removed: {
+    label: '单题移除',
+    tone: 'border-[var(--gold-border)] bg-[var(--gold-soft)] text-[var(--gold)] font-semibold',
+    hint: '曾有正分的算子题记录从该题单题榜彻底消失',
+  },
+  time_rollback: {
+    label: '时间回滚',
+    tone: 'border-[var(--gold-border)] bg-[var(--gold-soft)] text-[var(--gold)] font-semibold',
+    hint: '单题最新提交时间戳倒流至更早提交（原最新提交被撤销）',
+  },
+  peak_archive: {
+    label: '存量离榜',
+    tone: 'border-[var(--rule-strong)] bg-[var(--surface-muted)] text-[var(--ink-2)] font-medium',
+    hint: '历史峰值账本留存有成绩记录，当前已不在公开总榜',
+  },
+};
+
+export function PenaltyTriggerBadge({ trigger }: { trigger: PenaltyTrigger }) {
+  const m = PENALTY_TRIGGER_META[trigger] ?? PENALTY_TRIGGER_META.subs_rollback;
+  return (
+    <span
+      title={m.hint}
+      className={cx('inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] leading-none whitespace-nowrap', m.tone)}
+    >
       {m.label}
     </span>
   );

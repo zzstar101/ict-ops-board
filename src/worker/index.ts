@@ -26,6 +26,7 @@ import type {
   HitEvent,
   OnlineInfo,
   OpsHealthStats,
+  PenaltiesPayload,
   PersistedEvent,
   ProblemBoard,
   Snapshot,
@@ -208,12 +209,13 @@ export class BoardHub extends DurableObject<Env> {
     return this.ledger.getBatchArchive(batchId);
   }
 
-  /** RPC：读取单支队伍的全量变动历史、行为标签与历史峰值 */
+  /** RPC：读取单支队伍的全量变动历史、行为标签、历史峰值与撤分/离榜摘要 */
   async teamHistory(
     teamKey: string,
     opts?: { slug?: string; limit?: number; beforeId?: number },
   ): Promise<TeamHistoryPayload> {
-    return this.ledger.getTeamHistory(teamKey, opts);
+    const snap = this.lastSnap ?? (this.gz ? await gunzipJson<Snapshot>(this.gz).catch(() => null) : null);
+    return this.ledger.getTeamHistory(teamKey, opts, snap);
   }
 
   /** RPC：读取全量队伍变动流水 + 当前藏分/异常回撤告警 */
@@ -227,6 +229,12 @@ export class BoardHub extends DurableObject<Env> {
   }): Promise<ChangesPayload> {
     const snap = this.lastSnap ?? (this.gz ? await gunzipJson<Snapshot>(this.gz).catch(() => null) : null);
     return this.ledger.getRecentChanges(snap, opts);
+  }
+
+  /** RPC：读取撤分 / 离榜观察总榜与近期事件流 */
+  async penalties(opts?: { limit?: number; eventLimit?: number }): Promise<PenaltiesPayload> {
+    const snap = this.lastSnap ?? (this.gz ? await gunzipJson<Snapshot>(this.gz).catch(() => null) : null);
+    return this.ledger.getPenalties(snap, opts);
   }
 
   /** RPC：后台运维监控指标（150s 巡检状态、SQLite 账本行数与大小） */
@@ -333,6 +341,9 @@ export class BoardHub extends DurableObject<Env> {
 
     // 内容无实质变动且错误状态未恢复/变化：免 DO 写入、免 WS 大包广播，仅发轻量心跳帧
     if (this.gz && this.digest && nextDigest === this.digest && prevHadError === nextHasError) {
+      if (this.ledger.hasPendingVanished()) {
+        this.ledger.confirmPendingVanished(snap, now);
+      }
       this.checkedAt = now;
       this.lastPush = now;
       this.lastSnap = snap;
@@ -581,6 +592,7 @@ const api = createApi<HonoEnv>({
       sandbagAlerts: res.sandbagAlerts.filter((a) => a.currentScore > 0 && a.currentStatus === 'Pass'),
     };
   },
+  penalties: (c, opts) => hubOf(c.env).penalties(opts),
   online: (c) => hubOf(c.env).online(),
   opsStats: (c) => hubOf(c.env).opsStats(),
   mcpSource: (c) => ({
@@ -589,6 +601,7 @@ const api = createApi<HonoEnv>({
     getHistory: () => hubOf(c.env).history(),
     getTeamHistory: (teamKey, opts) => hubOf(c.env).teamHistory(teamKey, opts),
     getRecentChanges: (opts) => hubOf(c.env).recentChanges(opts),
+    getPenalties: (opts) => hubOf(c.env).penalties(opts),
     now: () => Date.now(),
   }),
   stats: (c) => {
@@ -627,6 +640,7 @@ app.get('/api/board/:id', edgeCache());
 app.get('/api/archive/:batchId', edgeCache(300, 3600));
 app.get('/api/history', edgeCache());
 app.get('/api/changes', edgeCache(15, 60));
+app.get('/api/penalties', edgeCache(15, 60));
 app.route('/', api);
 app.all('*', (c) => c.env.ASSETS.fetch(c.req.raw));
 

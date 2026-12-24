@@ -1,4 +1,4 @@
-import type { ChangesPayload, HistoryPayload, HitEvent, ProblemBoard, Snapshot, StatsSummary, TeamHistoryPayload } from '../../shared/types.ts';
+import type { ChangesPayload, HistoryPayload, HitEvent, PenaltiesPayload, ProblemBoard, Snapshot, StatsSummary, TeamHistoryPayload } from '../../shared/types.ts';
 import { API_BASE, BASEPATH, IS_LOCAL, MODE, STATIC_SNAPSHOT_URL } from './config.ts';
 
 export type SnapshotSource = 'live' | 'push' | 'static';
@@ -178,6 +178,39 @@ export async function fetchRecentChanges(opts?: {
   try {
     return await getJson<ChangesPayload>(
       `${API_BASE}/api/changes${qs ? `?${qs}` : ''}`,
+      { cache: 'no-store' },
+      10_000,
+    );
+  } catch {
+    return empty;
+  }
+}
+
+export async function fetchPenalties(opts?: { limit?: number; events?: number }): Promise<PenaltiesPayload> {
+  const empty: PenaltiesPayload = {
+    ok: true,
+    pollIntervalSec: 150,
+    trackedSince: null,
+    totalTeams: 0,
+    vanishedCount: 0,
+    rollbackCount: 0,
+    summary: {
+      medianPeakScore: null,
+      maxPeakScore: null,
+      medianBeforeScore: null,
+      totalSubsDropped: 0,
+    },
+    teams: [],
+    recentEvents: [],
+  };
+  if (MODE === 'pages' && !API_BASE) return empty;
+  const params = new URLSearchParams();
+  if (opts?.limit) params.set('limit', String(opts.limit));
+  if (opts?.events) params.set('events', String(opts.events));
+  const qs = params.toString();
+  try {
+    return await getJson<PenaltiesPayload>(
+      `${API_BASE}/api/penalties${qs ? `?${qs}` : ''}`,
       { cache: 'no-store' },
       10_000,
     );

@@ -16,10 +16,11 @@ import { TeamDialog } from '../components/TeamDialog.tsx';
 import { TotalBoardTable } from '../components/TotalBoardTable.tsx';
 import { EmptyState } from '../components/ui.tsx';
 import { unreadAlertStore } from '../lib/alerts.ts';
-import { fetchRecentChanges, hit } from '../lib/api.ts';
+import { fetchPenalties, fetchRecentChanges, hit } from '../lib/api.ts';
 import { useLive } from '../lib/live.tsx';
 import {
   boardRoute,
+  type ActivitySubParam,
   type ActivityWindowParam,
   type BoardSearch,
   type Tab,
@@ -42,6 +43,13 @@ export function BoardPage() {
     enabled: Boolean(snap),
   });
 
+  const penaltiesQuery = useQuery({
+    queryKey: ['ict-penalties'],
+    queryFn: () => fetchPenalties(),
+    staleTime: 30_000,
+    enabled: Boolean(snap),
+  });
+
   const sandbagSuspects = useMemo(
     () => (snap ? detectSandbagSuspects(snap, changesSummaryQuery.data?.sandbagAlerts ?? []) : []),
     [snap, changesSummaryQuery.data?.sandbagAlerts],
@@ -60,6 +68,7 @@ export function BoardPage() {
   const totalMode = search.view === 'matrix' ? 'matrix' : 'spark';
   const teamPanel: TeamPanel = search.panel ?? 'diag';
   const activityWin: ActivityWindowParam = search.win ?? '24h';
+  const activitySub: ActivitySubParam = search.asub === 'penalties' ? 'penalties' : 'feed';
 
   useEffect(() => {
     hit({ k: 'pv', r: typeof document !== 'undefined' ? document.referrer : '' });
@@ -241,11 +250,13 @@ export function BoardPage() {
                   filter={totalFilter}
                   mode={totalMode}
                   sandbagSuspects={sandbagSuspects}
+                  penaltiesCount={penaltiesQuery.data?.totalTeams ?? 0}
                   onQuery={(q) => setSearch({ q: q || undefined })}
                   onFilter={(f) => setSearch({ filter: f === 'all' ? undefined : f })}
                   onMode={(m) => setSearch({ view: m === 'matrix' ? 'matrix' : undefined })}
                   onOpenTeam={openTeam}
                   onOpenTeamHistory={openTeamHistory}
+                  onOpenPenalties={() => setSearch({ tab: 'activity', asub: 'penalties' }, false)}
                   onPickProblem={pickProblem}
                 />
               </>
@@ -273,9 +284,13 @@ export function BoardPage() {
             {tab === 'activity' && (
               <ActivityPanel
                 snap={snap}
+                sub={activitySub}
                 win={activityWin}
                 slug={search.aop || ''}
                 onlyStarred={search.starred === '1'}
+                penalties={penaltiesQuery.data}
+                penaltiesLoading={penaltiesQuery.isLoading}
+                onSub={(s) => setSearch({ asub: s === 'penalties' ? 'penalties' : undefined })}
                 onWin={(w) => setSearch({ win: w === '24h' ? undefined : w })}
                 onSlug={(s) => setSearch({ aop: s || undefined })}
                 onOnlyStarred={(v) => setSearch({ starred: v ? '1' : undefined })}

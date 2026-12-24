@@ -103,8 +103,9 @@ function recordSnapshot(snap: Snapshot, now = Date.now()) {
     ledger.recordDiff(latest, snap, now);
     const diffs = diffSnapshots(latest, snap, now);
     if (diffs.length) historyEvents = mergeHistoryEvents(historyEvents, diffs, { now });
-  } else if (ledger.getTrackedSince() == null) {
-    ledger.syncPeaks(snap, now);
+  } else {
+    if (ledger.hasPendingVanished()) ledger.confirmPendingVanished(snap, now);
+    if (ledger.getTrackedSince() == null) ledger.syncPeaks(snap, now);
   }
   latestDigest = nextDigest;
   return changed;
@@ -181,8 +182,9 @@ const api = createApi({
       cadence: ledger.getSubmissionCadence(points, latest, now),
     };
   },
-  teamHistory: async (_c, teamKey, opts) => ledger.getTeamHistory(teamKey, opts),
+  teamHistory: async (_c, teamKey, opts) => ledger.getTeamHistory(teamKey, opts, latest),
   recentChanges: async (_c, opts) => ledger.getRecentChanges(latest, opts),
+  penalties: async (_c, opts) => ledger.getPenalties(latest, opts),
   mcpSource: {
     getSnapshot: async () => {
       if (latest && Date.now() - Date.parse(latest.generatedAt) < PUSH_INTERVAL_MS + 5_000) return latest;
@@ -204,8 +206,9 @@ const api = createApi({
         cadence: ledger.getSubmissionCadence(points, latest, now),
       };
     },
-    getTeamHistory: async (teamKey, opts) => ledger.getTeamHistory(teamKey, opts),
+    getTeamHistory: async (teamKey, opts) => ledger.getTeamHistory(teamKey, opts, latest),
     getRecentChanges: async (opts) => ledger.getRecentChanges(latest, opts),
+    getPenalties: async (opts) => ledger.getPenalties(latest, opts),
     now: () => Date.now(),
   },
   stats: visits

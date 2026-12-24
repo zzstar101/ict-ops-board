@@ -491,4 +491,125 @@ describe('ChangeLedger tactical tracking (sandbag, probe, restore, peaks)', () =
     expect(archived!.problems).toHaveLength(1);
     expect(archived!.rows[0]!.rank).toBe(1);
   });
+
+  test('tracks revoked submissions (time_rollback, subs_rollback, problem_removed), 2-frame team_vanished confirmation, and peak_archive backfill', () => {
+    const ledger = new ChangeLedger(memorySqlDriver(), 150);
+
+    // t0: Alpha peaks at 92.0 (total 306.0, #1, 45 subs)
+    const s0 = makeSnap({ alphaScore: 92.0, alphaAt: '2026-12-20T08:00:00.000Z', alphaSubs: 45 });
+    ledger.syncPeaks(s0, 1_000);
+
+    // t1: Alpha submits a slightly lower score 88.0 (total 294.0, #1, 50 subs)
+    const s1 = makeSnap({ alphaScore: 88.0, alphaAt: '2026-12-20T09:00:00.000Z', alphaSubs: 50 });
+    ledger.recordDiff(s0, s1, 2_000);
+
+    // t2: Single-frame transient vanish (Alpha missing from s2) -> enters pending_vanished, MUST NOT fire penalty yet!
+    const s2 = structuredClone(s1);
+    s2.total.rows = s2.total.rows.filter((r) => r.teamKey !== 'alpha');
+    s2.problems[0]!.rows = s2.problems[0]!.rows.filter((r) => r.teamKey !== 'alpha');
+    const r2 = ledger.recordDiff(s1, s2, 3_000);
+    expect(r2.penaltyEvents).toBe(0);
+    expect(ledger.hasPendingVanished()).toBe(true);
+    expect(ledger.getPenalties(s2).totalTeams).toBe(0);
+
+    // t2b: If Alpha reappears on next frame -> transient blip cleared with zero false positive!
+    ledger.recordDiff(s2, s1, 3_500);
+    expect(ledger.hasPendingVanished()).toBe(false);
+    expect(ledger.getPenalties(s1).totalTeams).toBe(0);
+
+    // t3: Real ban Wave 1 — submission rolled back in time (09:00 -> 06:00) AND submissionCount drops 50 -> 32 (-18), score 88 -> 60
+    const s3 = makeSnap({
+      alphaScore: 60.0,
+      alphaAt: '2026-12-20T06:00:00.000Z', // earlier than 09:00!
+      alphaSubs: 32,
+      betaScore: 80,
+    });
+    const r3 = ledger.recordDiff(s1, s3, 4_000);
+    expect(r3.penaltyEvents).toBe(1);
+    // Must classify problem_change as 'revoked', NOT 'sandbag'!
+    expect(ledger.getTeamHistory('alpha', {}, s3).problemChanges[0]!.signal).toBe('revoked');
+
+    const pen3 = ledger.getPenalties(s3);
+    expect(pen3.totalTeams).toBe(1);
+    expect(pen3.rollbackCount).toBe(1);
+    expect(pen3.vanishedCount).toBe(0);
+    expect(pen3.teams[0]!.teamName).toBe('Alpha');
+    expect(pen3.teams[0]!.triggers).toEqual(['subs_rollback', 'time_rollback']);
+    expect(pen3.teams[0]!.beforeScore).toBe(294);
+    expect(pen3.teams[0]!.peakTotalScore).toBe(306);
+    expect(pen3.teams[0]!.subsDropped).toBe(18);
+    expect(pen3.teams[0]!.currentlyOnBoard).toBe(true);
+    expect(pen3.teams[0]!.currentScore).toBe(180);
+
+    // t4 + t5 (same wave 10 min later): Alpha completely vanishes for 2 consecutive frames (t5 confirmed via confirmPendingVanished on quiet digest!)
+    const s4 = structuredClone(s3);
+    s4.total.rows = s4.total.rows.filter((r) => r.teamKey !== 'alpha');
+    s4.problems[0]!.rows = s4.problems[0]!.rows.filter((r) => r.teamKey !== 'alpha');
+    ledger.recordDiff(s3, s4, 600_000);
+    expect(ledger.hasPendingVanished()).toBe(true);
+    const confirmed = ledger.confirmPendingVanished(s4, 750_000);
+    expect(confirmed).toBe(1);
+    expect(ledger.hasPendingVanished()).toBe(false);
+
+    const pen5 = ledger.getPenalties(s4);
+    expect(pen5.totalTeams).toBe(1);
+    expect(pen5.vanishedCount).toBe(1);
+    expect(pen5.teams[0]!.triggers).toEqual(['team_vanished', 'subs_rollback', 'time_rollback']);
+    // Same wave preserves pre-wave beforeScore (294) rather than damaged intermediate 180!
+    expect(pen5.teams[0]!.beforeScore).toBe(294);
+    expect(pen5.teams[0]!.peakTotalScore).toBe(306);
+    expect(pen5.teams[0]!.subsDropped).toBe(50);
+    expect(pen5.teams[0]!.currentlyOnBoard).toBe(false);
+    expect(pen5.teams[0]!.currentScore).toBeNull();
+    expect(pen5.recentEvents).toHaveLength(2);
+
+    // Off-board team history still resolves teamName and penalty metadata!
+    const offHist = ledger.getTeamHistory('alpha', {}, s4);
+    expect(offHist.teamName).toBe('Alpha');
+    expect(offHist.penalty?.currentlyOnBoard).toBe(false);
+    expect(offHist.penalty?.peakTotalScore).toBe(306);
+
+    // Test problem_removed while team remains on total board (and guard against truncated boards!)
+    const dbRem = memorySqlDriver();
+    const ledgerRem = new ChangeLedger(dbRem, 150);
+    const p0 = makeSnap({ alphaScore: 86.0, alphaAt: '2026-12-20T08:00:00.000Z', alphaSubs: 25 });
+    ledgerRem.syncPeaks(p0, 1_000);
+    // Truncated board MUST NOT trigger false problem_removed
+    const pTrunc = structuredClone(p0);
+    pTrunc.problems[0]!.truncated = true;
+    pTrunc.problems[0]!.rows = pTrunc.problems[0]!.rows.filter((r) => r.teamKey !== 'alpha');
+    expect(ledgerRem.recordDiff(p0, pTrunc, 2_000).penaltyEvents).toBe(0);
+    // Non-truncated healthy problem board where Alpha disappears while remaining on total board -> triggers problem_removed!
+    const pRem = structuredClone(p0);
+    pRem.problems[0]!.rows = pRem.problems[0]!.rows.filter((r) => r.teamKey !== 'alpha');
+    pRem.total.rows.find((r) => r.teamKey === 'alpha')!.score = 0;
+    pRem.total.rows.find((r) => r.teamKey === 'alpha')!.problems = {};
+    expect(ledgerRem.recordDiff(p0, pRem, 3_000).penaltyEvents).toBe(1);
+    const remPen = ledgerRem.getPenalties(pRem);
+    expect(remPen.totalTeams).toBe(1);
+    expect(remPen.teams[0]!.triggers).toEqual(['problem_removed']);
+    expect(remPen.teams[0]!.affectedSlugs).toEqual(['stridedslicegrad']);
+    expect(remPen.teams[0]!.beforeScore).toBe(288);
+    expect(remPen.teams[0]!.currentlyOnBoard).toBe(true);
+
+    // Test retroactive peak_archive backfill for a team already in team_problem_peaks before deployment
+    const db2 = memorySqlDriver();
+    const ledger2 = new ChangeLedger(db2, 150);
+    const oldSnap = makeSnap({ alphaScore: 85.0, alphaAt: '2026-12-10T08:00:00.000Z', alphaSubs: 30 });
+    // Simulate legacy DB where only team_problem_peaks had Alpha (no team_total_peaks yet)
+    ledger2.syncPeaks(oldSnap, 1_000);
+    db2.exec('DELETE FROM team_total_peaks WHERE team_key = ?', 'alpha');
+    const laterSnap = structuredClone(oldSnap);
+    laterSnap.total.rows = laterSnap.total.rows.filter((r) => r.teamKey !== 'alpha');
+    laterSnap.problems[0]!.rows = laterSnap.problems[0]!.rows.filter((r) => r.teamKey !== 'alpha');
+
+    const backfilled = ledger2.getPenalties(laterSnap);
+    expect(backfilled.totalTeams).toBe(1);
+    expect(backfilled.vanishedCount).toBe(1);
+    expect(backfilled.teams[0]!.teamKey).toBe('alpha');
+    expect(backfilled.teams[0]!.triggers).toEqual(['peak_archive']);
+    expect(backfilled.teams[0]!.peakWeightedScore).toBe(255); // 85 * 3
+    expect(backfilled.teams[0]!.beforeScore).toBeNull();
+    expect(backfilled.teams[0]!.currentlyOnBoard).toBe(false);
+  });
 });
