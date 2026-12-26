@@ -1,5 +1,4 @@
 import { Crown as KubaiCrown } from 'kubai-icons-react/duotone';
-import { Star as KubaiStar } from 'kubai-icons-react/line';
 import type { ReactNode } from 'react';
 import type { ChangeSignal, PenaltyTrigger, ProblemBatch } from '../../shared/types.ts';
 
@@ -153,7 +152,6 @@ export function StarButton({
   return (
     <button
       type="button"
-      data-kubai-trigger=""
       onClick={(e) => {
         e.stopPropagation();
         onClick();
@@ -162,19 +160,27 @@ export function StarButton({
       aria-label={on ? `取消关注 ${label}` : `关注 ${label}`}
       title={on ? '取消关注' : '关注队伍（置顶对比）'}
       className={cx(
-        'inline-flex size-6 cursor-pointer items-center justify-center rounded-[7px]',
-        'transition-[color,background-color,transform] duration-[120ms] ease-[var(--ease-out-quart)] active:scale-90',
+        'group/star inline-flex size-6 cursor-pointer items-center justify-center rounded-[7px]',
+        'transition-[color,background-color,transform] duration-[120ms] ease-[var(--ease-out-quart)] active:scale-85',
         on
           ? 'text-[var(--gold)] hover:bg-[var(--gold-soft)]'
           : 'text-[var(--ink-3)] hover:bg-[var(--flat-face)] hover:text-[var(--ink)]',
       )}
     >
-      <KubaiStar
-        size={14}
-        strokeWidth={1.9}
-        variant={on ? 'fill' : 'outline'}
-        trigger="parent"
-      />
+      <svg
+        viewBox="0 0 24 24"
+        width="14"
+        height="14"
+        fill={on ? 'currentColor' : 'none'}
+        stroke="currentColor"
+        strokeWidth="1.95"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+        className="transition-transform duration-[150ms] ease-[var(--ease-out-quart)] group-hover/star:scale-110"
+      >
+        <path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" />
+      </svg>
     </button>
   );
 }

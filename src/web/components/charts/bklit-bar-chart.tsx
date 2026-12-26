@@ -1,5 +1,5 @@
 import { scaleBand, scaleLinear } from 'd3-scale';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { cn } from '../../lib/cn.ts';
 import { useChartWidth } from './use-chart-width.ts';
@@ -270,19 +270,28 @@ export function BklitBarChart({
         })}
       </svg>
 
-      {/* Pixel-clamped Floating Tooltip */}
-      {activeItem && activeItem.tooltipDetail && (
-        <div
-          data-material="raised"
-          className="material-panel pointer-events-none absolute top-1 z-20 w-[164px] rounded-[11px] px-2.5 py-1.5 text-[11px] backdrop-blur-md transition-[left] duration-[75ms] ease-out"
-          style={{ left: `${tooltipX}px` }}
-        >
-          {activeItem.tooltipTitle && (
-            <div className="num font-semibold text-[var(--ink)]">{activeItem.tooltipTitle}</div>
-          )}
-          <div className="num mt-0.5 text-[var(--ink-2)]">{activeItem.tooltipDetail}</div>
-        </div>
-      )}
+      {/* Pixel-clamped GPU-composited Floating Tooltip */}
+      <AnimatePresence>
+        {activeItem && activeItem.tooltipDetail && (
+          <motion.div
+            data-material="raised"
+            initial={{ opacity: 0, scale: 0.96, x: tooltipX }}
+            animate={{ opacity: 1, scale: 1, x: tooltipX }}
+            exit={{ opacity: 0, scale: 0.96 }}
+            transition={{
+              x: { type: 'spring', stiffness: 540, damping: 40, mass: 0.5 },
+              opacity: { duration: 0.12, ease: [0.22, 1, 0.36, 1] },
+              scale: { duration: 0.12, ease: [0.22, 1, 0.36, 1] },
+            }}
+            className="material-panel pointer-events-none absolute top-1 left-0 z-20 w-[164px] rounded-[11px] px-2.5 py-1.5 text-[11px] backdrop-blur-md will-change-transform"
+          >
+            {activeItem.tooltipTitle && (
+              <div className="num font-semibold text-[var(--ink)]">{activeItem.tooltipTitle}</div>
+            )}
+            <div className="num mt-0.5 text-[var(--ink-2)]">{activeItem.tooltipDetail}</div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Optional compact X-axis labels */}
       {data.some((d) => d.axisLabel) && (

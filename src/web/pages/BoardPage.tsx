@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { motion } from 'motion/react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { detectSandbagSuspects } from '../../shared/insights.ts';
 import { ActivityPanel } from '../components/ActivityPanel.tsx';
 import { AnalysisPanel } from '../components/AnalysisPanel.tsx';
@@ -34,6 +35,7 @@ export function BoardPage() {
   const unread = unreadAlertStore.use();
   const [rulesOpen, setRulesOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const lastTeamRef = useRef<{ teamKey: string; vsKey?: string; panel: TeamPanel } | null>(null);
   const snap = data?.snap;
 
   const changesSummaryQuery = useQuery({
@@ -69,6 +71,13 @@ export function BoardPage() {
   const teamPanel: TeamPanel = search.panel ?? 'diag';
   const activityWin: ActivityWindowParam = search.win ?? '24h';
   const activitySub: ActivitySubParam = search.asub === 'penalties' ? 'penalties' : 'feed';
+
+  if (search.team) {
+    lastTeamRef.current = { teamKey: search.team, vsKey: search.vs, panel: teamPanel };
+  }
+  const drawerTeamKey = search.team ?? lastTeamRef.current?.teamKey ?? '';
+  const drawerVsKey = search.team ? search.vs : lastTeamRef.current?.vsKey;
+  const drawerPanel = search.team ? teamPanel : (lastTeamRef.current?.panel ?? 'diag');
 
   useEffect(() => {
     hit({ k: 'pv', r: typeof document !== 'undefined' ? document.referrer : '' });
@@ -213,94 +222,101 @@ export function BoardPage() {
                 </div>
               )}
 
-            {tab === 'total' && (
-              <>
-                <BentoTelemetryDeck
-                  snap={snap}
-                  sandbagSuspects={sandbagSuspects}
-                  penaltiesCount={penaltiesCount}
-                  onOpenTeam={openTeam}
-                  onOpenTeamHistory={openTeamHistory}
-                  onCompareTeams={openCompare}
-                  onOpenCadence={openCadence}
-                  onOpenActivity={() => selectTab('activity')}
-                  onOpenPenalties={() => setSearch({ tab: 'activity', asub: 'penalties' }, false)}
-                  onOpenRules={() => setRulesOpen(true)}
-                />
+            <motion.div
+              key={tab}
+              initial={{ opacity: 0, y: 7 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="space-y-3.5 sm:space-y-4"
+            >
+                {tab === 'total' && (
+                  <>
+                    <BentoTelemetryDeck
+                      snap={snap}
+                      sandbagSuspects={sandbagSuspects}
+                      penaltiesCount={penaltiesCount}
+                      onOpenTeam={openTeam}
+                      onOpenTeamHistory={openTeamHistory}
+                      onCompareTeams={openCompare}
+                      onOpenCadence={openCadence}
+                      onOpenActivity={() => selectTab('activity')}
+                      onOpenPenalties={() => setSearch({ tab: 'activity', asub: 'penalties' }, false)}
+                      onOpenRules={() => setRulesOpen(true)}
+                    />
 
-                <TotalBoardTable
-                  snap={snap}
-                  query={search.q || ''}
-                  filter={totalFilter}
-                  mode={totalMode}
-                  sandbagSuspects={sandbagSuspects}
-                  penaltiesCount={penaltiesCount}
-                  onQuery={(q) => setSearch({ q: q || undefined })}
-                  onFilter={(f) => setSearch({ filter: f === 'all' ? undefined : f })}
-                  onMode={(m) => setSearch({ view: m === 'matrix' ? 'matrix' : undefined })}
-                  onOpenTeam={openTeam}
-                  onOpenTeamHistory={openTeamHistory}
-                  onCompareTeams={openCompare}
-                  onOpenPenalties={() => setSearch({ tab: 'activity', asub: 'penalties' }, false)}
-                  onPickProblem={pickProblem}
-                />
-              </>
-            )}
+                    <TotalBoardTable
+                      snap={snap}
+                      query={search.q || ''}
+                      filter={totalFilter}
+                      mode={totalMode}
+                      sandbagSuspects={sandbagSuspects}
+                      penaltiesCount={penaltiesCount}
+                      onQuery={(q) => setSearch({ q: q || undefined })}
+                      onFilter={(f) => setSearch({ filter: f === 'all' ? undefined : f })}
+                      onMode={(m) => setSearch({ view: m === 'matrix' ? 'matrix' : undefined })}
+                      onOpenTeam={openTeam}
+                      onOpenTeamHistory={openTeamHistory}
+                      onCompareTeams={openCompare}
+                      onOpenPenalties={() => setSearch({ tab: 'activity', asub: 'penalties' }, false)}
+                      onPickProblem={pickProblem}
+                    />
+                  </>
+                )}
 
-            {tab === 'problem' && (
-              <ProblemBoardView
-                snap={snap}
-                slug={activeProblemSlug}
-                query={search.q || ''}
-                sandbagSuspects={sandbagSuspects}
-                onPickProblem={(slug) => setSearch({ op: slug, q: undefined }, false)}
-                onQuery={(q) => setSearch({ q: q || undefined })}
-                onOpenTeam={openTeam}
-                onOpenTeamHistory={openTeamHistory}
-                onCompareTeams={openCompare}
-              />
-            )}
+                {tab === 'problem' && (
+                  <ProblemBoardView
+                    snap={snap}
+                    slug={activeProblemSlug}
+                    query={search.q || ''}
+                    sandbagSuspects={sandbagSuspects}
+                    onPickProblem={(slug) => setSearch({ op: slug, q: undefined }, false)}
+                    onQuery={(q) => setSearch({ q: q || undefined })}
+                    onOpenTeam={openTeam}
+                    onOpenTeamHistory={openTeamHistory}
+                    onCompareTeams={openCompare}
+                  />
+                )}
 
-            {tab === 'analysis' && (
-              <AnalysisPanel snap={snap} onOpenTeam={openTeam} onPickProblem={pickProblem} />
-            )}
+                {tab === 'analysis' && (
+                  <AnalysisPanel snap={snap} onOpenTeam={openTeam} onPickProblem={pickProblem} />
+                )}
 
-            {tab === 'dist' && <DistributionPanel snap={snap} onOpenTeam={openTeam} />}
+                {tab === 'dist' && <DistributionPanel snap={snap} onOpenTeam={openTeam} />}
 
-            {tab === 'activity' && (
-              <ActivityPanel
-                snap={snap}
-                sub={activitySub}
-                win={activityWin}
-                slug={search.aop || ''}
-                onlyStarred={search.starred === '1'}
-                sandbagSuspects={sandbagSuspects}
-                penalties={penaltiesQuery.data}
-                penaltiesLoading={penaltiesQuery.isLoading}
-                onSub={(s) => setSearch({ asub: s === 'penalties' ? 'penalties' : undefined })}
-                onWin={(w) => setSearch({ win: w === '24h' ? undefined : w })}
-                onSlug={(s) => setSearch({ aop: s || undefined })}
-                onOnlyStarred={(v) => setSearch({ starred: v ? '1' : undefined })}
-                onOpenTeam={openTeam}
-                onOpenTeamHistory={openTeamHistory}
-                onPickProblem={pickProblem}
-              />
-            )}
+                {tab === 'activity' && (
+                  <ActivityPanel
+                    snap={snap}
+                    sub={activitySub}
+                    win={activityWin}
+                    slug={search.aop || ''}
+                    onlyStarred={search.starred === '1'}
+                    sandbagSuspects={sandbagSuspects}
+                    penalties={penaltiesQuery.data}
+                    penaltiesLoading={penaltiesQuery.isLoading}
+                    onSub={(s) => setSearch({ asub: s === 'penalties' ? 'penalties' : undefined })}
+                    onWin={(w) => setSearch({ win: w === '24h' ? undefined : w })}
+                    onSlug={(s) => setSearch({ aop: s || undefined })}
+                    onOnlyStarred={(v) => setSearch({ starred: v ? '1' : undefined })}
+                    onOpenTeam={openTeam}
+                    onOpenTeamHistory={openTeamHistory}
+                    onPickProblem={pickProblem}
+                  />
+                )}
+            </motion.div>
           </main>
 
-          {search.team && (
-            <TeamDialog
-              snap={snap}
-              teamKey={search.team}
-              vsKey={search.vs}
-              panel={teamPanel}
-              onPanelChange={(p) => setSearch({ panel: p === 'diag' ? undefined : p })}
-              onVsChange={(vs) => setSearch({ vs })}
-              onOpenTeam={(k) => setSearch({ team: k })}
-              onClose={() => setSearch({ team: undefined, vs: undefined, panel: undefined })}
-              onPickProblem={pickProblem}
-            />
-          )}
+          <TeamDialog
+            open={Boolean(search.team)}
+            snap={snap}
+            teamKey={drawerTeamKey}
+            vsKey={drawerVsKey}
+            panel={drawerPanel}
+            onPanelChange={(p) => setSearch({ panel: p === 'diag' ? undefined : p })}
+            onVsChange={(vs) => setSearch({ vs })}
+            onOpenTeam={(k) => setSearch({ team: k })}
+            onClose={() => setSearch({ team: undefined, vs: undefined, panel: undefined })}
+            onPickProblem={pickProblem}
+          />
 
           <RulesDialog open={rulesOpen} onClose={() => setRulesOpen(false)} />
         </>

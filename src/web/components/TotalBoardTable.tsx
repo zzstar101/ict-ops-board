@@ -8,6 +8,7 @@ import {
   type RowSelectionState,
 } from '@tanstack/react-table';
 import { ArrowDown, ArrowUp, ArrowUpRight, Download, RotateCcw } from 'kubai-icons-react/line';
+import { motion } from 'motion/react';
 import { useCallback, useMemo, useState } from 'react';
 import { csvFilename, totalRowsToCsv } from '../../shared/csv.ts';
 import { fmtInt, fmtScore, timeAgo, toMs } from '../../shared/format.ts';
@@ -16,6 +17,7 @@ import { dailyTeamQuotaForTime } from '../../shared/schedule.ts';
 import type { ProblemBatch, ProblemBoard, Snapshot, TotalRow } from '../../shared/types.ts';
 import { downloadCsv, hit } from '../lib/api.ts';
 import { cn } from '../lib/cn.ts';
+import { useIsDesktop } from '../lib/hooks.ts';
 import { CHANGE_TTL_MS, changesStore } from '../lib/live.tsx';
 import { useStars } from '../lib/stars.ts';
 import { toast } from '../lib/toast.ts';
@@ -85,10 +87,11 @@ export function TotalBoardTable({
 }) {
   const [sortKey, setSortKey] = useState<TotalSortKey>('score');
   const [sortAsc, setSortAsc] = useState(false);
-  const [limit, setLimit] = useState(120);
+  const [limit, setLimit] = useState(60);
   const [batchScope, setBatchScope] = useState<BatchScope>('all');
   const [columnVisibility, setColumnVisibility] = useState<ColumnVisibilityState>({});
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  const isDesktop = useIsDesktop();
 
   const { set: starSet, toggle, addMany, removeMany } = useStars();
   const changes = changesStore.use();
@@ -708,10 +711,15 @@ export function TotalBoardTable({
         {!shown.length ? (
           <EmptyState>没有符合条件的队伍</EmptyState>
         ) : (
-          <>
-            {/* Mobile Card List (spark mode, zero horizontal scroll) */}
-            {mode === 'spark' && (
-              <div className="divide-y divide-[var(--border)] md:hidden">
+          <motion.div
+            key={mode}
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          >
+            {/* Mobile Card List (spark mode, zero horizontal scroll; unmounted on desktop) */}
+            {!isDesktop && mode === 'spark' && (
+              <div className="divide-y divide-[var(--border)]">
                 {shown.map((r, i) => {
                   const prev = i > 0 ? shown[i - 1] : null;
                   const diff = recentDiffs.get(r.teamKey);
@@ -824,8 +832,9 @@ export function TotalBoardTable({
               </div>
             )}
 
-            {/* Desktop Table: Spark (TanStack Table v9) or Matrix */}
-            <div className={cn('overflow-x-auto', mode === 'spark' && 'hidden md:block')}>
+            {/* Desktop Table (or Matrix on any width): Spark (TanStack Table v9) or Matrix */}
+            {(isDesktop || mode === 'matrix') && (
+            <div className="overflow-x-auto">
               {mode === 'spark' ? (
                 <table className="w-full min-w-[760px] border-collapse text-left text-[13px]">
                   <thead>
@@ -1084,7 +1093,8 @@ export function TotalBoardTable({
                 </table>
               )}
             </div>
-          </>
+            )}
+          </motion.div>
         )}
 
         {filtered.length > limit && (

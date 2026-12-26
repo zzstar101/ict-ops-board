@@ -1,6 +1,7 @@
 import { Star as StarLayered, TriangleAlert, Trophy } from 'kubai-icons-react';
 import { Clock, Crown, Flame } from 'kubai-icons-react/duotone';
 import { ArrowRight, ArrowUpRight, GitCompare } from 'kubai-icons-react/line';
+import { motion } from 'motion/react';
 import { useMemo } from 'react';
 import { fmtHourRange } from '../../shared/cadence.ts';
 import { fmtInt } from '../../shared/format.ts';
@@ -131,8 +132,11 @@ export function BentoTelemetryDeck({
       {/* 4-Column Asymmetric Bento Telemetry Row */}
       <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-12">
         {/* Bento 1: Leader Score */}
-        <div
+        <motion.div
           data-kubai-trigger=""
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, delay: 0, ease: [0.22, 1, 0.36, 1] }}
           className="bento-tile bento-tile-gold flex flex-col justify-between p-3 sm:p-3.5 lg:col-span-3"
         >
           <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium text-[var(--ink-2)]">
@@ -177,10 +181,15 @@ export function BentoTelemetryDeck({
               </span>
             )}
           </div>
-        </div>
+        </motion.div>
 
         {/* Bento 2: Teams & Full Pass Progress */}
-        <div className="bento-tile flex flex-col justify-between p-3 sm:p-3.5 lg:col-span-3">
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, delay: 0.045, ease: [0.22, 1, 0.36, 1] }}
+          className="bento-tile flex flex-col justify-between p-3 sm:p-3.5 lg:col-span-3"
+        >
           <div className="flex items-center justify-between text-[11.5px] font-medium text-[var(--ink-2)]">
             <span>上榜 / 全通</span>
             <span className="num text-[11px] text-[var(--pass)]">{fullPassRate.toFixed(1)}% 全通</span>
@@ -205,12 +214,15 @@ export function BentoTelemetryDeck({
               <span>有效 {fmtInt(scoredCount)}</span>
             </div>
           </div>
-        </div>
+        </motion.div>
 
         {/* Bento 3: Submissions + Live Bklit D3 Sparkline */}
-        <div
+        <motion.div
           onClick={onOpenCadence}
-          className="bento-tile group flex cursor-pointer flex-col justify-between p-3 sm:p-3.5 lg:col-span-3"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, delay: 0.09, ease: [0.22, 1, 0.36, 1] }}
+          className="bento-tile group flex cursor-pointer flex-col justify-between p-3 hover:-translate-y-[1px] sm:p-3.5 lg:col-span-3"
         >
           <div className="flex items-center justify-between gap-1 text-[11.5px] font-medium text-[var(--ink-2)]">
             <span>评测机脉搏</span>
@@ -253,8 +265,8 @@ export function BentoTelemetryDeck({
               </div>
             </div>
 
-            {sparkData && (
-              <div className="min-w-0 w-full sm:w-auto sm:flex-1">
+            <div className="min-h-[34px] min-w-0 w-full sm:w-auto sm:flex-1">
+              {sparkData && (
                 <BklitAreaLineChart
                   sparkline
                   height={34}
@@ -269,14 +281,17 @@ export function BentoTelemetryDeck({
                     },
                   ]}
                 />
-              </div>
-            )}
+              )}
+            </div>
           </div>
-        </div>
+        </motion.div>
 
         {/* Bento 4: Tactical Radar (Sandbag + Penalties + Starred Quick Dock) */}
-        <div
+        <motion.div
           data-kubai-trigger=""
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, delay: 0.135, ease: [0.22, 1, 0.36, 1] }}
           className={cn(
             'bento-tile flex flex-col justify-between p-3 sm:p-3.5 lg:col-span-3',
             sandbagSuspects.length > 0 && 'bento-tile-signal',
@@ -366,7 +381,7 @@ export function BentoTelemetryDeck({
               </div>
             )}
           </div>
-        </div>
+        </motion.div>
       </div>
     </section>
   );

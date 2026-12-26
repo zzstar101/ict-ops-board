@@ -1,7 +1,7 @@
 import { bisector } from 'd3-array';
 import { scaleLinear } from 'd3-scale';
 import { area as d3Area, curveMonotoneX, line as d3Line } from 'd3-shape';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useId, useMemo, useRef, useState } from 'react';
 import { cn } from '../../lib/cn.ts';
 import { useChartWidth } from './use-chart-width.ts';
@@ -343,35 +343,44 @@ export function BklitAreaLineChart({
           )}
         </svg>
 
-        {/* Pixel-clamped Floating Raised Tooltip */}
-        {!sparkline && hoverIdx != null && activeTs != null && (
-          <div
-            data-material="raised"
-            className="material-panel pointer-events-none absolute top-2 z-20 w-[184px] rounded-[12px] px-2.5 py-2 text-[11px] backdrop-blur-md transition-[left] duration-[75ms] ease-out"
-            style={{ left: `${tooltipX}px` }}
-          >
-            <div className="num mb-1.5 flex items-center justify-between border-b border-[var(--border)] pb-1 text-[10.5px] font-medium text-[var(--ink-3)]">
-              <span>{formatX ? formatX(activeTs) : new Date(activeTs).toLocaleString('zh-CN')}</span>
-            </div>
-            <div className="space-y-1">
-              {paths.map((p) => {
-                const v = p.values[hoverIdx];
-                if (v == null || !Number.isFinite(v)) return null;
-                return (
-                  <div key={p.id} className="flex items-center justify-between gap-2.5">
-                    <span className="flex min-w-0 items-center gap-1.5 text-[var(--ink-2)]">
-                      <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: p.color }} />
-                      <span className="truncate">{p.label}</span>
-                    </span>
-                    <span className="num shrink-0 font-semibold text-[var(--ink)]">
-                      {p.format ? p.format(v) : v.toFixed(2)}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
+        {/* Pixel-clamped GPU-composited Floating Raised Tooltip */}
+        <AnimatePresence>
+          {!sparkline && hoverIdx != null && activeTs != null && (
+            <motion.div
+              data-material="raised"
+              initial={{ opacity: 0, scale: 0.96, x: tooltipX }}
+              animate={{ opacity: 1, scale: 1, x: tooltipX }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              transition={{
+                x: { type: 'spring', stiffness: 540, damping: 40, mass: 0.5 },
+                opacity: { duration: 0.12, ease: [0.22, 1, 0.36, 1] },
+                scale: { duration: 0.12, ease: [0.22, 1, 0.36, 1] },
+              }}
+              className="material-panel pointer-events-none absolute top-2 left-0 z-20 w-[184px] rounded-[12px] px-2.5 py-2 text-[11px] backdrop-blur-md will-change-transform"
+            >
+              <div className="num mb-1.5 flex items-center justify-between border-b border-[var(--border)] pb-1 text-[10.5px] font-medium text-[var(--ink-3)]">
+                <span>{formatX ? formatX(activeTs) : new Date(activeTs).toLocaleString('zh-CN')}</span>
+              </div>
+              <div className="space-y-1">
+                {paths.map((p) => {
+                  const v = p.values[hoverIdx];
+                  if (v == null || !Number.isFinite(v)) return null;
+                  return (
+                    <div key={p.id} className="flex items-center justify-between gap-2.5">
+                      <span className="flex min-w-0 items-center gap-1.5 text-[var(--ink-2)]">
+                        <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: p.color }} />
+                        <span className="truncate">{p.label}</span>
+                      </span>
+                      <span className="num shrink-0 font-semibold text-[var(--ink)]">
+                        {p.format ? p.format(v) : v.toFixed(2)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* X-axis endpoints aligned with chart plot area + interactive legend */}

@@ -2,6 +2,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Crown } from 'kubai-icons-react/duotone';
 import { Check, X } from 'kubai-icons-react/line';
+import { motion } from 'motion/react';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fmtInt, fmtRatio, fmtScore, fmtTime, fmtUs, timeAgo } from '../../shared/format.ts';
 import {
@@ -26,6 +27,7 @@ import { shortStatusLabel } from './ProblemBoardView.tsx';
 import { BatchBadge, CaseHeatmapStrip, CrownPill, cx, DifficultyBadge, PenaltyTriggerBadge, RankMark, SignalBadge, StarButton } from './ui.tsx';
 
 export function TeamDialog({
+  open = true,
   snap,
   teamKey,
   vsKey,
@@ -36,6 +38,7 @@ export function TeamDialog({
   onClose,
   onPickProblem,
 }: {
+  open?: boolean;
   snap: Snapshot;
   teamKey: string;
   vsKey?: string;
@@ -58,7 +61,7 @@ export function TeamDialog({
   const [histSig, setHistSig] = useState<'' | ChangeSignal>('');
 
   const { keys: starKeys, isStarred, toggle } = useStars();
-  const diag = useMemo(() => diagnoseTeam(snap, teamKey), [snap, teamKey]);
+  const diag = useMemo(() => (teamKey ? diagnoseTeam(snap, teamKey) : { total: null, items: [], nextTier: null, syncDelta: 0 }), [snap, teamKey]);
   const quota = dailyTeamQuotaForTime();
   const batch1LockedByTime = Date.now() > BATCH1_END_MS;
   const hasBatch1InSnap = useMemo(() => diag.items.some((x) => x.batch === 'first'), [diag.items]);
@@ -75,7 +78,7 @@ export function TeamDialog({
   const expandedBoardQuery = useQuery({
     queryKey: ['ict-problem-board', activeDeferredSlug],
     queryFn: () => fetchProblemBoard(activeDeferredSlug!),
-    enabled: Boolean(activeDeferredSlug),
+    enabled: open && Boolean(activeDeferredSlug),
     staleTime: 25_000,
   });
 
@@ -86,7 +89,7 @@ export function TeamDialog({
       fetchTeamHistory(teamKey, { slug: histSlug, limit: 120, beforeId: pageParam }),
     getNextPageParam: (lastPage) => (lastPage.hasMore && lastPage.nextBeforeId ? lastPage.nextBeforeId : undefined),
     staleTime: 25_000,
-    enabled: Boolean(teamKey),
+    enabled: open && Boolean(teamKey),
   });
 
   const mergedTeamHistory = useMemo(() => {
@@ -149,12 +152,16 @@ export function TeamDialog({
 
   const totalBonusPotential = rows.reduce((s, r) => s + r.maxTotalGain, 0);
 
-  // What-if 提分沙盘结果
-  const sim = useMemo(() => simulateTeamWhatIf(snap, teamKey, overrides), [snap, teamKey, overrides]);
+  // What-if 提分沙盘结果（仅在打开沙盘页签时计算，避免打开抽屉阻塞首帧）
+  const sim = useMemo(
+    () => (open && teamKey && panel === 'sim' ? simulateTeamWhatIf(snap, teamKey, overrides) : null),
+    [open, snap, teamKey, panel, overrides],
+  );
   const hasSimChanges = Object.keys(overrides).length > 0;
 
   // PK 默认对手推荐：优先 URL 指定的 vsKey → 另一支已关注队 → 上一名 → #1 榜首
   const effectiveVsKey = useMemo(() => {
+    if (!open || panel !== 'pk' || !teamKey) return undefined;
     if (vsKey && vsKey !== teamKey && snap.total.rows.some((r) => r.teamKey === vsKey)) return vsKey;
     const otherStar = starKeys.find((k) => k !== teamKey && snap.total.rows.some((r) => r.teamKey === k));
     if (otherStar) return otherStar;
@@ -164,11 +171,11 @@ export function TeamDialog({
       if (snap.total.rows[1]) return snap.total.rows[1]!.teamKey;
     }
     return snap.total.rows.find((r) => r.teamKey !== teamKey)?.teamKey;
-  }, [vsKey, teamKey, starKeys, total, snap.total.rows]);
+  }, [open, panel, vsKey, teamKey, starKeys, total, snap.total.rows]);
 
   const comparison = useMemo(
-    () => (effectiveVsKey ? compareTeams(snap, teamKey, effectiveVsKey) : null),
-    [snap, teamKey, effectiveVsKey],
+    () => (open && panel === 'pk' && effectiveVsKey ? compareTeams(snap, teamKey, effectiveVsKey) : null),
+    [open, panel, snap, teamKey, effectiveVsKey],
   );
 
   const pkItems = useMemo(() => {
@@ -265,19 +272,19 @@ export function TeamDialog({
   ];
 
   return (
-    <Dialog.Root open onOpenChange={(next) => !next && onClose()}>
+    <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/68 backdrop-blur-sm transition-opacity duration-[180ms] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/72 transition-opacity duration-[200ms] ease-[var(--ease-out-quart)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 data-[ending-style]:duration-[150ms]" />
         <Dialog.Popup
           data-material="raised"
           initialFocus={false}
           aria-label={total ? `${total.name} 全题诊断` : mergedTeamHistory?.teamName ? `${mergedTeamHistory.teamName} 历史档案` : '队伍详情'}
           className={cn(
-            'material-panel fixed inset-x-0 bottom-0 z-50 flex h-[92dvh] flex-col overflow-hidden rounded-t-[20px] text-[var(--ink)] outline-none',
+            'material-panel fixed inset-x-0 bottom-0 z-50 flex h-[92dvh] flex-col overflow-hidden rounded-t-[20px] text-[var(--ink)] outline-none will-change-transform',
             'sm:inset-y-2.5 sm:right-2.5 sm:bottom-2.5 sm:left-auto sm:h-auto sm:w-[min(860px,92vw)] sm:rounded-[20px]',
             'transition-[transform,opacity] duration-[240ms] ease-[var(--ease-out-quart)]',
-            'data-[starting-style]:translate-y-8 data-[starting-style]:opacity-0 sm:data-[starting-style]:translate-x-10 sm:data-[starting-style]:translate-y-0',
-            'data-[ending-style]:translate-y-8 data-[ending-style]:opacity-0 sm:data-[ending-style]:translate-x-10 sm:data-[ending-style]:translate-y-0 data-[ending-style]:duration-[150ms]',
+            'data-[starting-style]:translate-y-12 data-[starting-style]:opacity-0 sm:data-[starting-style]:translate-x-14 sm:data-[starting-style]:translate-y-0',
+            'data-[ending-style]:translate-y-12 data-[ending-style]:opacity-0 sm:data-[ending-style]:translate-x-14 sm:data-[ending-style]:translate-y-0 data-[ending-style]:duration-[160ms]',
           )}
         >
       {!total ? (
@@ -462,6 +469,12 @@ export function TeamDialog({
 
           {/* Body */}
           <div className="safe-pb flex-1 overflow-y-auto px-4 py-4 sm:px-5">
+            <motion.div
+              key={panel}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            >
             {/* ==================== TAB 1: DIAGNOSIS ==================== */}
             {panel === 'diag' && (
               <>
@@ -666,8 +679,13 @@ export function TeamDialog({
                             >
                               <td className="py-2 pr-2">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="num w-3 text-[10px] text-[var(--ink-3)]">
-                                    {canExpand ? (expanded ? '▾' : '▸') : ''}
+                                  <span
+                                    className={cx(
+                                      'num inline-block w-3 text-[10px] text-[var(--ink-3)] transition-transform duration-150',
+                                      expanded && 'rotate-90 text-[var(--ink)]',
+                                    )}
+                                  >
+                                    {canExpand ? '▸' : ''}
                                   </span>
                                   <button
                                     type="button"
@@ -781,13 +799,19 @@ export function TeamDialog({
                             {expanded && canExpand && (
                               <tr className="border-b border-[var(--rule)] bg-[var(--paper)]">
                                 <td colSpan={8} className="px-4 py-2.5">
-                                  {item.casesDeferred && detailCases.length === 0 ? (
-                                    <div className="py-2 text-center text-xs text-[var(--ink-3)]">
-                                      {expandedBoardQuery.isLoading ? '正在按需加载全部公开用例耗时…' : '暂无逐用例明细'}
-                                    </div>
-                                  ) : (
-                                    <TeamCaseGrid visibleTestcases={item.visibleTestcases} testcases={detailCases} />
-                                  )}
+                                  <motion.div
+                                    initial={{ opacity: 0, y: -4 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                                  >
+                                    {item.casesDeferred && detailCases.length === 0 ? (
+                                      <div className="py-2 text-center text-xs text-[var(--ink-3)]">
+                                        {expandedBoardQuery.isLoading ? '正在按需加载全部公开用例耗时…' : '暂无逐用例明细'}
+                                      </div>
+                                    ) : (
+                                      <TeamCaseGrid visibleTestcases={item.visibleTestcases} testcases={detailCases} />
+                                    )}
+                                  </motion.div>
                                 </td>
                               </tr>
                             )}
@@ -1393,32 +1417,38 @@ export function TeamDialog({
                                 {expanded && it.visibleTestcases.length > 0 && (
                                   <tr className="border-b border-[var(--rule)] bg-[var(--paper)]">
                                     <td colSpan={6} className="px-4 py-2.5">
-                                      {(() => {
-                                        const hydratedBoard =
-                                          it.casesDeferred && expandedBoardQuery.data?.meta.slug === it.slug
-                                            ? expandedBoardQuery.data
-                                            : null;
-                                        const casesA = hydratedBoard
-                                          ? (hydratedBoard.rows.find((r) => r.teamKey === comparison.teamA.teamKey)?.testcases ?? [])
-                                          : it.testcasesA;
-                                        const casesB = hydratedBoard
-                                          ? (hydratedBoard.rows.find((r) => r.teamKey === comparison.teamB.teamKey)?.testcases ?? [])
-                                          : it.testcasesB;
-                                        if (it.casesDeferred && casesA.length === 0 && casesB.length === 0) {
+                                      <motion.div
+                                        initial={{ opacity: 0, y: -4 }}
+                                        animate={{ opacity: 1, y: 0 }}
+                                        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                                      >
+                                        {(() => {
+                                          const hydratedBoard =
+                                            it.casesDeferred && expandedBoardQuery.data?.meta.slug === it.slug
+                                              ? expandedBoardQuery.data
+                                              : null;
+                                          const casesA = hydratedBoard
+                                            ? (hydratedBoard.rows.find((r) => r.teamKey === comparison.teamA.teamKey)?.testcases ?? [])
+                                            : it.testcasesA;
+                                          const casesB = hydratedBoard
+                                            ? (hydratedBoard.rows.find((r) => r.teamKey === comparison.teamB.teamKey)?.testcases ?? [])
+                                            : it.testcasesB;
+                                          if (it.casesDeferred && casesA.length === 0 && casesB.length === 0) {
+                                            return (
+                                              <div className="py-2 text-center text-xs text-[var(--ink-3)]">
+                                                {expandedBoardQuery.isLoading ? '正在按需加载双方全部公开用例耗时…' : '暂无逐用例明细'}
+                                              </div>
+                                            );
+                                          }
                                           return (
-                                            <div className="py-2 text-center text-xs text-[var(--ink-3)]">
-                                              {expandedBoardQuery.isLoading ? '正在按需加载双方全部公开用例耗时…' : '暂无逐用例明细'}
-                                            </div>
+                                            <PkCaseGrid
+                                              visibleTestcases={it.visibleTestcases}
+                                              casesA={casesA}
+                                              casesB={casesB}
+                                            />
                                           );
-                                        }
-                                        return (
-                                          <PkCaseGrid
-                                            visibleTestcases={it.visibleTestcases}
-                                            casesA={casesA}
-                                            casesB={casesB}
-                                          />
-                                        );
-                                      })()}
+                                        })()}
+                                      </motion.div>
                                     </td>
                                   </tr>
                                 )}
@@ -1454,6 +1484,7 @@ export function TeamDialog({
                 }}
               />
             )}
+            </motion.div>
           </div>
         </div>
       )}

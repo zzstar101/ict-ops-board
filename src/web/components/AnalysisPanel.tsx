@@ -1,5 +1,6 @@
 import { Award, Trophy } from 'kubai-icons-react';
 import { Flame } from 'kubai-icons-react/duotone';
+import { motion } from 'motion/react';
 import { useMemo } from 'react';
 import { fmtInt, fmtPct, fmtScore } from '../../shared/format.ts';
 import { nearSweepTeams, operatorBattles, problemSpreadStats } from '../../shared/insights.ts';
@@ -44,7 +45,13 @@ export function AnalysisPanel({
     <div className="space-y-4">
       {/* Top 4 Bento Insight Tiles */}
       <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        <div data-kubai-trigger="" className="bento-tile bento-tile-gold p-3.5">
+        <motion.div
+          data-kubai-trigger=""
+          initial={{ opacity: 0, y: 9 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, delay: 0, ease: [0.22, 1, 0.36, 1] }}
+          className="bento-tile bento-tile-gold p-3.5"
+        >
           <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--ink-2)]">
             <Trophy size={15} variant="soft" color="#f5b82e" trigger="parent" />
             <span>榜首瓜分格局</span>
@@ -56,11 +63,14 @@ export function AnalysisPanel({
           <div className="mt-1 truncate text-[11.5px] text-[var(--ink-3)]">
             {crownHolders[0] ? `领跑：${crownHolders[0].name} (+${crownHolders[0].leaderBonus})` : '—'}
           </div>
-        </div>
+        </motion.div>
 
-        <div
+        <motion.div
           onClick={() => closestBattle && onPickProblem(closestBattle.slug)}
-          className="bento-tile cursor-pointer p-3.5"
+          initial={{ opacity: 0, y: 9 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, delay: 0.045, ease: [0.22, 1, 0.36, 1] }}
+          className="bento-tile cursor-pointer p-3.5 hover:-translate-y-[1px]"
         >
           <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--ink-2)]">
             <Flame size={14} trigger="none" className="text-[var(--signal)]" />
@@ -76,11 +86,14 @@ export function AnalysisPanel({
           <div className="num mt-1 truncate text-[11.5px] text-[var(--ink-2)]">
             {closestBattle ? `${closestBattle.title} (×${closestBattle.difficulty})` : '—'}
           </div>
-        </div>
+        </motion.div>
 
-        <div
+        <motion.div
           onClick={() => hardestOp && onPickProblem(hardestOp.slug)}
-          className="bento-tile cursor-pointer p-3.5"
+          initial={{ opacity: 0, y: 9 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, delay: 0.09, ease: [0.22, 1, 0.36, 1] }}
+          className="bento-tile cursor-pointer p-3.5 hover:-translate-y-[1px]"
         >
           <div className="text-[11.5px] font-medium text-[var(--ink-2)]">最高调优代价算子</div>
           <div className="mt-1.5 flex items-baseline gap-1 text-[24px] font-semibold text-[var(--primary)]">
@@ -96,9 +109,15 @@ export function AnalysisPanel({
           <div className="num mt-1 truncate text-[11.5px] text-[var(--ink-2)]">
             {hardestOp ? `${hardestOp.title} · 平均过题提交` : '—'}
           </div>
-        </div>
+        </motion.div>
 
-        <div data-kubai-trigger="" className="bento-tile p-3.5">
+        <motion.div
+          data-kubai-trigger=""
+          initial={{ opacity: 0, y: 9 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, delay: 0.135, ease: [0.22, 1, 0.36, 1] }}
+          className="bento-tile p-3.5"
+        >
           <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--ink-2)]">
             <Award size={15} variant="soft" color="#38c993" trigger="parent" />
             <span>冲刺全通梯队</span>
@@ -108,7 +127,7 @@ export function AnalysisPanel({
             <span className="text-[12.5px] font-normal text-[var(--ink-3)]">队差 1–2 题</span>
           </div>
           <div className="mt-1 text-[11.5px] text-[var(--ink-3)]">突破缺口即跃升总榜</div>
-        </div>
+        </motion.div>
       </div>
 
       {/* Operator Crown Battle Table */}

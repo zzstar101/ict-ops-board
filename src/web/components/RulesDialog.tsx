@@ -20,7 +20,7 @@ export function RulesDialog({ open = true, onClose }: { open?: boolean; onClose:
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/68 backdrop-blur-sm transition-opacity duration-[160ms] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/72 transition-opacity duration-[160ms] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
         <Dialog.Popup
           data-material="raised"
           aria-label="决赛规则、放点日程与违规红线"

@@ -139,7 +139,7 @@ export function CommandPalette({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm transition-opacity duration-[150ms] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/70 transition-opacity duration-[150ms] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
         <Dialog.Popup
           data-material="raised"
           className={cn(

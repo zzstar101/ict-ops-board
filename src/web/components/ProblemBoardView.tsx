@@ -10,6 +10,7 @@ import {
 } from '@tanstack/react-table';
 import { TriangleAlert, Zap } from 'kubai-icons-react';
 import { ArrowUpRight, Download, EyeOff, RotateCcw, Star } from 'kubai-icons-react/line';
+import { motion } from 'motion/react';
 import { useCallback, useMemo, useState } from 'react';
 import { csvFilename, problemRowsToCsv } from '../../shared/csv.ts';
 import { fmtInt, fmtPct, fmtRatio, fmtScore, fmtTime, fmtUs, toMs } from '../../shared/format.ts';
@@ -27,6 +28,7 @@ import {
 import type { ProblemBatch, ProblemBoard, ProblemRow, Snapshot } from '../../shared/types.ts';
 import { downloadCsv, fetchProblemBoard, hit } from '../lib/api.ts';
 import { cn } from '../lib/cn.ts';
+import { useIsDesktop } from '../lib/hooks.ts';
 import { useStars } from '../lib/stars.ts';
 import { toast } from '../lib/toast.ts';
 import { Button } from './primitives/button.tsx';
@@ -87,7 +89,7 @@ export function ProblemBoardView({
   onOpenTeamHistory?: (teamKey: string) => void;
   onCompareTeams?: (keyA: string, keyB: string) => void;
 }) {
-  const [limit, setLimit] = useState(100);
+  const [limit, setLimit] = useState(60);
   const [hideFailed, setHideFailed] = useState(false);
   const [onlyStarred, setOnlyStarred] = useState(false);
   const [sortKey, setSortKey] = useState<ProbSortKey>('score');
@@ -96,6 +98,7 @@ export function ProblemBoardView({
   const [caseWave, setCaseWave] = useState(1);
   const [columnVisibility, setColumnVisibility] = useState<ColumnVisibilityState>({});
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  const isDesktop = useIsDesktop();
 
   const { set: starSet, toggle, addMany, removeMany } = useStars();
 
@@ -802,7 +805,14 @@ export function ProblemBoardView({
                   : 'border-[var(--border)] bg-[var(--card)]/75 hover:border-[var(--rule-strong)] hover:bg-[var(--card)]',
               )}
             >
-              {active && <span className="absolute inset-x-0 top-0 h-[3px] bg-[var(--primary)]" aria-hidden />}
+              {active && (
+                <motion.span
+                  layoutId="problem-card-indicator"
+                  transition={{ type: 'spring', stiffness: 500, damping: 38, mass: 0.7 }}
+                  className="absolute inset-x-0 top-0 h-[3px] bg-[var(--primary)]"
+                  aria-hidden
+                />
+              )}
               <div className="flex items-center justify-between gap-1.5">
                 <span className="truncate text-[12.5px] font-semibold text-[var(--ink)]">{pb.meta.title}</span>
                 <div className="flex shrink-0 items-center gap-1">
@@ -828,7 +838,13 @@ export function ProblemBoardView({
       </div>
 
       {/* Selected Problem Telemetry Header */}
-      <div className="sb-surface p-3.5 sm:p-4">
+      <motion.div
+        key={meta.slug}
+        initial={{ opacity: 0, y: 5 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        className="sb-surface p-3.5 sm:p-4"
+      >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -931,7 +947,7 @@ export function ProblemBoardView({
 
             {outlierCases.length > 0 && (
               <div data-kubai-trigger="" className="num flex flex-wrap items-center gap-1.5 rounded-[10px] border border-[var(--gold-border)] bg-[var(--gold-soft)]/70 px-3 py-1.5 text-[11.5px] text-[var(--gold)]">
-                <Zap size={15} variant="soft" color="#d9a300" trigger="parent" className="shrink-0" />
+                <Zap size={15} variant="soft" color="#f5b82e" trigger="parent" className="shrink-0" />
                 <span className="font-semibold">离群 tbest 观测：</span>
                 {outlierCases.slice(0, 6).map((cl) => (
                   <span
@@ -1004,13 +1020,13 @@ export function ProblemBoardView({
             </div>
           </div>
         )}
-      </div>
+      </motion.div>
 
       {/* Problem-specific Sandbag Warning Callout */}
       {opSandbagMap.size > 0 && (
         <div data-kubai-trigger="" className="flex flex-wrap items-center gap-2 rounded-[12px] border border-[var(--signal-border)] bg-[var(--signal-surface)] px-3.5 py-2.5 text-[12px]">
           <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--signal)]">
-            <TriangleAlert size={15} variant="soft" color="#cf3522" trigger="parent" />
+            <TriangleAlert size={15} variant="soft" color="#ef5b5b" trigger="parent" />
             本题藏分预警（{opSandbagMap.size} 队）：
           </span>
           {[...opSandbagMap.values()].slice(0, 8).map(({ team, item }) => (
@@ -1165,10 +1181,9 @@ export function ProblemBoardView({
 
         {!shown.length ? (
           <EmptyState>没有找到匹配的记录</EmptyState>
-        ) : (
-          <>
-            {/* Mobile Zero-Horizontal-Scroll Cards */}
-            <div className="divide-y divide-[var(--border)] md:hidden">
+        ) : !isDesktop ? (
+            /* Mobile Zero-Horizontal-Scroll Cards (unmounted on desktop) */
+            <div className="divide-y divide-[var(--border)]">
               {shown.map((r) => {
                 const starred = starSet.has(r.teamKey);
                 const selected = Boolean(rowSelection[r.teamKey]);
@@ -1332,9 +1347,9 @@ export function ProblemBoardView({
                 );
               })}
             </div>
-
-            {/* Desktop TanStack Table v9 */}
-            <div className="hidden overflow-x-auto md:block">
+        ) : (
+            /* Desktop TanStack Table v9 (unmounted on mobile) */
+            <div className="overflow-x-auto">
               <table className={cn('w-full border-collapse text-left text-[12.5px]', isMultiCase ? 'min-w-[840px]' : 'min-w-[1000px]')}>
                 <thead>
                   {table.getHeaderGroups().map((hg) => (
@@ -1412,7 +1427,6 @@ export function ProblemBoardView({
                 </tbody>
               </table>
             </div>
-          </>
         )}
 
         {filtered.length > limit && (
