@@ -1,6 +1,7 @@
-// 可选盯盘提醒：标签页未读计数 + 浏览器桌面通知（仅针对关注队伍异动、榜首易主、tbest 破纪录）
+// 可选盯盘提醒：标签页未读计数 + Sileo 物理 Toast + 浏览器桌面通知（针对关注队伍异动、榜首易主、tbest 破纪录）
 import type { LiveChange } from '../../shared/insights.ts';
 import { createStore } from './store.ts';
+import { toast } from './toast.ts';
 
 const STORAGE_KEY = 'ict-ops:watch-alert:v1';
 
@@ -19,7 +20,9 @@ function readInitial(): WatchAlertConfig {
   }
 }
 
-export const alertConfigStore = createStore<WatchAlertConfig>(typeof window !== 'undefined' ? readInitial() : { enabled: false });
+export const alertConfigStore = createStore<WatchAlertConfig>(
+  typeof window !== 'undefined' ? readInitial() : { enabled: false },
+);
 export const unreadAlertStore = createStore<number>(0);
 
 function persist(cfg: WatchAlertConfig) {
@@ -30,7 +33,7 @@ function persist(cfg: WatchAlertConfig) {
   }
 }
 
-export async function toggleWatchAlerts(): Promise<void> {
+export async function toggleWatchAlerts(): Promise<boolean> {
   const nextEnabled = !alertConfigStore.get().enabled;
   if (nextEnabled && typeof Notification !== 'undefined' && Notification.permission === 'default') {
     try {
@@ -42,7 +45,13 @@ export async function toggleWatchAlerts(): Promise<void> {
   const next = { enabled: nextEnabled };
   alertConfigStore.set(next);
   persist(next);
-  if (!nextEnabled) unreadAlertStore.set(0);
+  if (!nextEnabled) {
+    unreadAlertStore.set(0);
+    toast.info('已关闭盯盘提醒', '不再弹出榜首与关注队伍异动提示');
+  } else {
+    toast.success('已开启盯盘提醒', '关注队伍变动、榜首易主或 tbest 刷新时将实时提示');
+  }
+  return nextEnabled;
 }
 
 export function clearUnreadAlerts() {
@@ -58,20 +67,29 @@ export function notifyWatchChanges(changes: LiveChange[], starredKeys: Set<strin
 
   unreadAlertStore.set((n) => Math.min(99, n + matched.length));
 
+  const first = matched[0]!;
+  const title =
+    first.kind === 'release'
+      ? `新点放榜 · ${first.name}`
+      : first.kind === 'tbest'
+        ? `tbest 破纪录 · ${first.name}`
+        : first.kind === 'crown'
+          ? `${first.boardTitle} 榜首易主 · ${first.name}`
+          : `关注队伍变动 · ${first.name}`;
+  const body =
+    matched.length > 1
+      ? `${first.detail || `${first.boardTitle} #${first.rank} · ${first.score.toFixed(2)} 分`}（共 ${matched.length} 条变动）`
+      : first.detail || `${first.boardTitle} #${first.rank} · ${first.score.toFixed(2)} 分`;
+
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    if (first.kind === 'crown' || first.kind === 'tbest') {
+      toast.success(title, body);
+    } else {
+      toast.info(title, body);
+    }
+  }
+
   if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.visibilityState === 'hidden') {
-    const first = matched[0]!;
-    const title =
-      first.kind === 'release'
-        ? `📦 ${first.name}`
-        : first.kind === 'tbest'
-          ? `⚡ ${first.name}`
-          : first.kind === 'crown'
-            ? `👑 ${first.boardTitle} 榜首易主：${first.name}`
-            : `★ 关注队伍异动：${first.name}`;
-    const body =
-      matched.length > 1
-        ? `${first.detail || `${first.boardTitle} #${first.rank} · ${first.score.toFixed(2)} 分`}（共 ${matched.length} 条变动）`
-        : first.detail || `${first.boardTitle} #${first.rank} · ${first.score.toFixed(2)} 分`;
     try {
       new Notification(title, { body, tag: 'ict-ops-board-watch' });
     } catch {

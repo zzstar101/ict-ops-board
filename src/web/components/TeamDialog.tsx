@@ -1,4 +1,7 @@
+import { Dialog } from '@base-ui/react/dialog';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { Crown } from 'kubai-icons-react/duotone';
+import { Check, X } from 'kubai-icons-react/line';
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { fmtInt, fmtRatio, fmtScore, fmtTime, fmtUs, timeAgo } from '../../shared/format.ts';
 import {
@@ -11,8 +14,14 @@ import {
 import { BATCH1_END_MS, dailyTeamQuotaForTime } from '../../shared/schedule.ts';
 import type { ChangeSignal, Snapshot, TestcaseMetric, TotalChangeRecord, VisibleTestcase } from '../../shared/types.ts';
 import { fetchProblemBoard, fetchTeamHistory } from '../lib/api.ts';
+import { cn } from '../lib/cn.ts';
 import { useStars } from '../lib/stars.ts';
+import { toast } from '../lib/toast.ts';
 import type { TeamPanel } from '../router.tsx';
+import { BklitAreaLineChart } from './charts/index.ts';
+import { Button } from './primitives/button.tsx';
+import { NumberTicker } from './primitives/number-ticker.tsx';
+import { SegmentedControl, type SegmentedOption } from './primitives/segmented-control.tsx';
 import { shortStatusLabel } from './ProblemBoardView.tsx';
 import { BatchBadge, CaseHeatmapStrip, CrownPill, cx, DifficultyBadge, PenaltyTriggerBadge, RankMark, SignalBadge, StarButton } from './ui.tsx';
 
@@ -111,13 +120,6 @@ export function TeamDialog({
     setHistSig('');
   }, [teamKey]);
 
-  const openRef = (el: HTMLDialogElement | null) => {
-    if (el && !el.open) {
-      el.showModal();
-      el.querySelector<HTMLElement>('[data-autofocus]')?.focus();
-    }
-  };
-
   const { total, nextTier, syncDelta } = diag;
   const probCount = snap.problems.length;
   const todaySubs = total?.todaySubs ?? mergedTeamHistory?.todaySubs ?? null;
@@ -211,9 +213,10 @@ export function TeamDialog({
     try {
       await navigator.clipboard.writeText(window.location.href);
       setCopiedLink(true);
+      toast.success('已复制队伍诊断链接', '可直接发给队友查看当前视图');
       setTimeout(() => setCopiedLink(false), 1800);
     } catch {
-      /* ignore */
+      toast.error('复制失败');
     }
   };
 
@@ -250,25 +253,41 @@ export function TeamDialog({
 
   const pbMap = useMemo(() => new Map(snap.problems.map((p) => [p.meta.slug, p])), [snap.problems]);
 
+  const panelTabs: SegmentedOption<TeamPanel>[] = [
+    { value: 'diag', label: `${probCount} 题诊断` },
+    {
+      value: 'hist',
+      label: '历史轨迹',
+      count: mergedTeamHistory?.totalProblemChanges ?? mergedTeamHistory?.problemChanges.length ?? 0,
+    },
+    { value: 'sim', label: '提分沙盘', count: hasSimChanges ? Object.keys(overrides).length : 0 },
+    { value: 'pk', label: '双队 PK' },
+  ];
+
   return (
-    <dialog
-      ref={openRef}
-      closedby="any"
-      onClose={onClose}
-      onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}
-      className="m-auto max-h-[min(92dvh,900px)] w-[min(960px,calc(100vw-1.5rem))] rounded-xl border border-[var(--rule-strong)] bg-[var(--surface)] p-0 text-[var(--ink)] shadow-2xl max-sm:mb-0 max-sm:mt-auto max-sm:h-[92dvh] max-sm:max-h-[92dvh] max-sm:w-full max-sm:max-w-none max-sm:rounded-t-2xl max-sm:rounded-b-none max-sm:border-x-0 max-sm:border-b-0"
-      aria-label={total ? `${total.name} 全题诊断` : mergedTeamHistory?.teamName ? `${mergedTeamHistory.teamName} 历史档案` : '队伍详情'}
-    >
+    <Dialog.Root open onOpenChange={(next) => !next && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/68 backdrop-blur-sm transition-opacity duration-[180ms] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
+        <Dialog.Popup
+          data-material="raised"
+          initialFocus={false}
+          aria-label={total ? `${total.name} 全题诊断` : mergedTeamHistory?.teamName ? `${mergedTeamHistory.teamName} 历史档案` : '队伍详情'}
+          className={cn(
+            'material-panel fixed inset-x-0 bottom-0 z-50 flex h-[92dvh] flex-col overflow-hidden rounded-t-[20px] text-[var(--ink)] outline-none',
+            'sm:inset-y-2.5 sm:right-2.5 sm:bottom-2.5 sm:left-auto sm:h-auto sm:w-[min(860px,92vw)] sm:rounded-[20px]',
+            'transition-[transform,opacity] duration-[240ms] ease-[var(--ease-out-quart)]',
+            'data-[starting-style]:translate-y-8 data-[starting-style]:opacity-0 sm:data-[starting-style]:translate-x-10 sm:data-[starting-style]:translate-y-0',
+            'data-[ending-style]:translate-y-8 data-[ending-style]:opacity-0 sm:data-[ending-style]:translate-x-10 sm:data-[ending-style]:translate-y-0 data-[ending-style]:duration-[150ms]',
+          )}
+        >
       {!total ? (
         historyQuery.isLoading ? (
           <div className="p-8 text-center text-sm text-[var(--ink-2)]">
             正在从历史账本检索该队伍记录…
             <div className="mt-4">
-              <form method="dialog">
-                <button data-autofocus className="editorial-btn px-3 py-1 text-xs">
-                  关闭
-                </button>
-              </form>
+              <Button variant="default" size="sm" onClick={onClose}>
+                关闭
+              </Button>
             </div>
           </div>
         ) : mergedTeamHistory &&
@@ -277,17 +296,17 @@ export function TeamDialog({
             mergedTeamHistory.problemChanges.length > 0 ||
             mergedTeamHistory.totalChanges.length > 0) ? (
           <div className="flex h-full max-h-[inherit] flex-col">
-            <header className="shrink-0 border-b border-[var(--rule)] px-3.5 pt-2.5 pb-3 sm:px-5 sm:pt-4">
+            <header className="shrink-0 border-b border-[var(--border)] px-4 pt-3 pb-3 sm:px-5 sm:pt-4">
               <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-[var(--rule-strong)] sm:hidden" aria-hidden="true" />
               <div className="flex items-start justify-between gap-2.5 sm:gap-3">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--signal)]">
+                    <span className="rounded-[6px] border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--signal)]">
                       已离榜
                     </span>
-                    <h2 className="truncate text-lg font-semibold tracking-tight text-[var(--ink)]">
+                    <Dialog.Title className="truncate text-[17px] font-semibold tracking-tight text-[var(--ink)]">
                       {mergedTeamHistory.teamName || mergedTeamHistory.penalty?.teamName || teamKey}
-                    </h2>
+                    </Dialog.Title>
                     {mergedTeamHistory.penalty?.triggers.map((tr) => (
                       <PenaltyTriggerBadge key={tr} trigger={tr} />
                     ))}
@@ -305,18 +324,20 @@ export function TeamDialog({
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <button type="button" onClick={copyShareUrl} className="editorial-btn px-2.5 py-1 text-xs">
-                    {copiedLink ? '已复制链接' : '分享'}
-                  </button>
-                  <form method="dialog" className="contents">
-                    <button data-autofocus className="editorial-btn px-2.5 py-1 text-xs" aria-label="关闭">
-                      ✕
-                    </button>
-                  </form>
+                  <Button variant="default" size="xs" onClick={copyShareUrl}>
+                    {copiedLink && <Check size={13} strokeWidth={2.2} trigger="none" />}
+                    <span>{copiedLink ? '已复制' : '分享'}</span>
+                  </Button>
+                  <Dialog.Close
+                    aria-label="关闭"
+                    className="inline-flex size-8 cursor-pointer items-center justify-center rounded-[10px] text-[var(--ink-2)] hover:bg-[var(--flat-face-hover)] hover:text-[var(--ink)]"
+                  >
+                    <X size={16} strokeWidth={2} trigger="auto" />
+                  </Dialog.Close>
                 </div>
               </div>
             </header>
-            <div className="safe-pb flex-1 overflow-y-auto px-3.5 py-3.5 sm:px-5 sm:py-4">
+            <div className="safe-pb flex-1 overflow-y-auto px-4 py-4 sm:px-5">
               <TeamHistoryTab
                 snap={snap}
                 total={null}
@@ -340,24 +361,24 @@ export function TeamDialog({
           <div className="p-8 text-center text-sm text-[var(--ink-2)]">
             当前快照与历史账本中均找不到该队伍
             <div className="mt-4">
-              <form method="dialog">
-                <button data-autofocus className="editorial-btn">
-                  关闭
-                </button>
-              </form>
+              <Button variant="default" size="sm" onClick={onClose}>
+                关闭
+              </Button>
             </div>
           </div>
         )
       ) : (
         <div className="flex h-full max-h-[inherit] flex-col">
-          {/* Header */}
-          <header className="shrink-0 border-b border-[var(--rule)] px-3.5 pt-2.5 pb-2.5 sm:px-5 sm:pt-4 sm:pb-3">
+          {/* Sticky Drawer Header */}
+          <header className="shrink-0 border-b border-[var(--border)] px-4 pt-3 pb-3 sm:px-5 sm:pt-4">
             <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-[var(--rule-strong)] sm:hidden" aria-hidden="true" />
             <div className="flex items-start justify-between gap-2.5 sm:gap-3">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <RankMark rank={total.rank} />
-                  <h2 className="truncate text-lg font-semibold tracking-tight text-[var(--ink)]">{total.name}</h2>
+                  <Dialog.Title className="truncate text-[18px] font-semibold tracking-tight text-[var(--ink)]">
+                    {total.name}
+                  </Dialog.Title>
                   <StarButton on={isStarred(total.teamKey)} onClick={() => toggle(total.teamKey)} label={total.name} />
                   <CrownPill bonus={total.leaderBonus} count={total.leaderCount} />
                   {mergedTeamHistory?.penalty && (
@@ -365,15 +386,15 @@ export function TeamDialog({
                       type="button"
                       onClick={() => onPanelChange('hist')}
                       title={mergedTeamHistory.penalty.note}
-                      className="cursor-pointer rounded border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-[var(--signal)] hover:underline"
+                      className="cursor-pointer rounded-[6px] border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-[var(--signal)] hover:underline"
                     >
                       有撤分记录
                     </button>
                   )}
                 </div>
-                <div className="num mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--ink-3)]">
-                  <span>{total.displayId != null ? `Team ID ${total.displayId}` : total.teamId}</span>
-                  <span>· 累计提交 {fmtInt(total.submissionCount)} 次</span>
+                <div className="num mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-[var(--ink-3)]">
+                  <span>{total.displayId != null ? `ID ${total.displayId}` : total.teamId}</span>
+                  <span>· 提交 {fmtInt(total.submissionCount)}</span>
                   {todaySubs != null && (
                     <span
                       className={cx(
@@ -385,13 +406,13 @@ export function TeamDialog({
                       )}
                       title={`北京时间今日已提交 ${todaySubs} 次（${quota.label}）`}
                     >
-                      · 今日已交 {todaySubs}
-                      {quota.sharedTeamCap ? ` / ${quota.quota}` : ''} 次
+                      · 今日 {todaySubs}
+                      {quota.sharedTeamCap ? `/${quota.quota}` : ''}
                     </span>
                   )}
                   <span>
-                    · 已通过 {total.passCount} / {probCount} 题
-                    {total.attemptCount > total.passCount ? `（已尝 ${total.attemptCount}）` : ''}
+                    · 通过 {total.passCount}/{probCount}
+                    {total.attemptCount > total.passCount ? ` (尝 ${total.attemptCount})` : ''}
                   </span>
                 </div>
                 {contributors.length > 0 && (
@@ -400,7 +421,7 @@ export function TeamDialog({
                     {contributors.map(([name, cnt]) => (
                       <span
                         key={name}
-                        className="num rounded border border-[var(--rule)] bg-[var(--paper)] px-1.5 py-0.5 text-[var(--ink-2)]"
+                        className="num rounded-[6px] border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[var(--ink-2)]"
                       >
                         {name} ({cnt}题)
                       </span>
@@ -409,60 +430,48 @@ export function TeamDialog({
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
+                <Button
+                  variant="default"
+                  size="xs"
                   onClick={copyShareUrl}
-                  className="editorial-btn px-2.5 py-1 text-xs"
                   title="复制当前队伍视图链接，方便直接发给队友"
                 >
-                  {copiedLink ? '已复制链接' : '分享'}
-                </button>
-                <form method="dialog" className="contents">
-                  <button data-autofocus className="editorial-btn px-2.5 py-1 text-xs" aria-label="关闭">
-                    ✕
-                  </button>
-                </form>
+                  {copiedLink && <Check size={13} strokeWidth={2.2} trigger="none" />}
+                  <span>{copiedLink ? '已复制' : '分享'}</span>
+                </Button>
+                <Dialog.Close
+                  aria-label="关闭"
+                  className="inline-flex size-8 cursor-pointer items-center justify-center rounded-[10px] text-[var(--ink-2)] hover:bg-[var(--flat-face-hover)] hover:text-[var(--ink)]"
+                >
+                  <X size={16} strokeWidth={2} trigger="auto" />
+                </Dialog.Close>
               </div>
             </div>
 
-            {/* Sub-tabs */}
-            <div className="no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:mt-3 sm:flex-wrap sm:overflow-visible sm:pb-0">
-              {(
-                [
-                  ['diag', `${probCount} 题诊断`],
-                  ['hist', `历史轨迹${(mergedTeamHistory?.totalProblemChanges ?? mergedTeamHistory?.problemChanges.length) ? ` (${mergedTeamHistory?.totalProblemChanges ?? mergedTeamHistory?.problemChanges.length})` : ''}`],
-                  ['sim', '提分沙盘'],
-                  ['pk', '队伍 PK'],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={panel === id}
-                  onClick={() => onPanelChange(id)}
-                  className="editorial-btn shrink-0 px-2.5 py-1 text-xs whitespace-nowrap sm:px-3"
-                >
-                  {label}
-                  {id === 'sim' && hasSimChanges && (
-                    <span className="num ml-1 rounded bg-[var(--signal)] px-1 text-[10px] text-white">
-                      {Object.keys(overrides).length}
-                    </span>
-                  )}
-                </button>
-              ))}
+            {/* Motion Sub-tabs */}
+            <div className="no-scrollbar mt-3 overflow-x-auto pb-0.5">
+              <SegmentedControl
+                layoutId="team-drawer-tabs"
+                value={panel}
+                onValueChange={onPanelChange}
+                options={panelTabs}
+                ariaLabel="队伍诊断子视图"
+              />
             </div>
           </header>
 
           {/* Body */}
-          <div className="safe-pb flex-1 overflow-y-auto px-3.5 py-3.5 sm:px-5 sm:py-4">
+          <div className="safe-pb flex-1 overflow-y-auto px-4 py-4 sm:px-5">
             {/* ==================== TAB 1: DIAGNOSIS ==================== */}
             {panel === 'diag' && (
               <>
-                <div className="grid grid-cols-2 gap-3 border-b border-[var(--rule)] pb-4 sm:grid-cols-4">
-                  <div>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <div className="rounded-[12px] border border-[var(--border)] bg-[var(--background)]/55 p-3">
                     <div className="text-[11px] text-[var(--ink-3)]">官方总分</div>
-                    <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">{fmtScore(total.score)}</div>
-                    <div className="num text-[11px] text-[var(--ink-3)]">
+                    <div className="mt-0.5 text-[21px] font-semibold text-[var(--ink)]">
+                      <NumberTicker value={total.score} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} />
+                    </div>
+                    <div className="num mt-0.5 text-[10.5px] text-[var(--ink-3)]">
                       加权 {fmtScore(total.weightedScore)} + 榜首 {total.leaderBonus}
                       {Math.abs(syncDelta) >= 0.05 && (
                         <span className="ml-1 text-[var(--gold)]" title="抓取总榜与单题期间恰逢 tbest 动态重算产生的瞬时差">
@@ -472,58 +481,47 @@ export function TeamDialog({
                       )}
                     </div>
                   </div>
-                  <div>
+                  <div className="rounded-[12px] border border-[var(--border)] bg-[var(--background)]/55 p-3">
                     <div className="text-[11px] text-[var(--ink-3)]">下一档差距</div>
-                    <div className="num mt-0.5 text-xl font-semibold text-[var(--signal)]">
+                    <div className="num mt-0.5 text-[20px] font-semibold text-[var(--signal)]">
                       {nextTier ? `差 ${fmtScore(nextTier.gap)}` : total.rank === 1 ? '当前第 1' : '—'}
                     </div>
-                    <div className="num text-[11px] text-[var(--ink-3)]">
+                    <div className="num mt-0.5 text-[10.5px] text-[var(--ink-3)]">
                       {nextTier ? `追平 #${nextTier.targetRank} (${fmtScore(nextTier.targetScore)})` : '已居榜首'}
                     </div>
                   </div>
-                  <div>
+                  <div className="rounded-[12px] border border-[var(--border)] bg-[var(--background)]/55 p-3">
                     <div className="text-[11px] text-[var(--ink-3)]">单题榜首数</div>
-                    <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">
+                    <div className="num mt-0.5 text-[20px] font-semibold text-[var(--ink)]">
                       {total.leaderCount} <span className="text-xs font-normal text-[var(--ink-3)]">/ {probCount}</span>
                     </div>
-                    <div className="num text-[11px] text-[var(--ink-3)]">榜首加分 +{total.leaderBonus}</div>
+                    <div className="num mt-0.5 text-[10.5px] text-[var(--ink-3)]">榜首加分 +{total.leaderBonus}</div>
                   </div>
-                  <div>
+                  <div className="rounded-[12px] border border-[var(--border)] bg-[var(--background)]/55 p-3">
                     <div className="text-[11px] text-[var(--ink-3)]">全题追平榜首空间</div>
-                    <div className="num mt-0.5 text-xl font-semibold text-[var(--ink)]">+{fmtScore(totalBonusPotential)}</div>
-                    <div className="text-[11px] text-[var(--ink-3)]">含反超榜首奖励</div>
+                    <div className="num mt-0.5 text-[20px] font-semibold text-[var(--pass)]">+{fmtScore(totalBonusPotential)}</div>
+                    <div className="mt-0.5 text-[10.5px] text-[var(--ink-3)]">含反超榜首奖励</div>
                   </div>
                 </div>
 
                 <div className="mt-4 mb-2.5 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-2)]">
+                    <h3 className="text-[13px] font-semibold text-[var(--ink)]">
                       {probCount} 道算子逐题提分诊断
                     </h3>
-                    <span className="text-[11px] text-[var(--ink-3)]">· 点击行可展开公开用例耗时</span>
+                    <span className="text-[11px] text-[var(--ink-3)]">· 点击行展开公开用例耗时</span>
                   </div>
-                  <div className="inline-flex rounded-md border border-[var(--rule)] bg-[var(--surface-muted)] p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setSortBy('roi')}
-                      className={cx(
-                        'cursor-pointer rounded px-2 py-0.5 font-medium',
-                        sortBy === 'roi' ? 'bg-[var(--surface)] text-[var(--ink)]' : 'text-[var(--ink-2)]',
-                      )}
-                    >
-                      按提分空间
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSortBy('name')}
-                      className={cx(
-                        'cursor-pointer rounded px-2 py-0.5 font-medium',
-                        sortBy === 'name' ? 'bg-[var(--surface)] text-[var(--ink)]' : 'text-[var(--ink-2)]',
-                      )}
-                    >
-                      按题名顺序
-                    </button>
-                  </div>
+                  <SegmentedControl
+                    layoutId="team-diag-sort"
+                    size="xs"
+                    value={sortBy}
+                    onValueChange={setSortBy}
+                    options={[
+                      { value: 'roi', label: '按提分空间' },
+                      { value: 'name', label: '按题名顺序' },
+                    ]}
+                    ariaLabel="逐题诊断排序"
+                  />
                 </div>
 
                 {/* Mobile expandable diagnosis cards */}
@@ -641,8 +639,8 @@ export function TeamDialog({
                         <th className="py-2 px-2 text-right">单题分 / 榜首分</th>
                         <th className="py-2 px-2 text-right">加权贡献</th>
                         <th className="py-2 px-2 text-right">追平榜首增量</th>
-                        <th className="py-2 px-2 text-right" title="第一批展示反推隐藏分 est_hid 及公开均分；第二批展示近最优用例数、最慢短板与热力概览">
-                          est_hid / 用例概览
+                        <th className="py-2 px-2 text-right" title="est_hid = 由总分与公开用例耗时反推的隐藏测试集估算分；下方对比公开用例均分">
+                          隐藏估算 / 公开均分
                         </th>
                         <th className="py-2 pl-2 text-right">更新时间</th>
                       </tr>
@@ -700,11 +698,12 @@ export function TeamDialog({
                                 {item.teamRank != null ? (
                                   <span
                                     className={cx(
-                                      'num text-xs',
-                                      item.isLeader ? 'font-bold text-[var(--signal)]' : 'text-[var(--ink-2)]',
+                                      'num inline-flex items-center gap-1 text-xs',
+                                      item.isLeader ? 'font-bold text-[var(--gold)]' : 'text-[var(--ink-2)]',
                                     )}
                                   >
-                                    #{item.teamRank} {item.isLeader ? '👑' : ''}
+                                    <span>#{item.teamRank}</span>
+                                    {item.isLeader && <Crown size={12} trigger="none" />}
                                   </span>
                                 ) : (
                                   <span className="text-xs text-[var(--ink-3)]">未上榜</span>
@@ -1458,7 +1457,9 @@ export function TeamDialog({
           </div>
         </div>
       )}
-    </dialog>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 
@@ -1844,54 +1845,44 @@ function TeamHistoryTab({
 }
 
 function TeamTotalSparkline({ changes }: { changes: TotalChangeRecord[] }) {
-  const ordered = [...changes].reverse();
-  const scores = ordered.map((c) => c.score);
-  const minS = Math.min(...scores);
-  const maxS = Math.max(...scores);
-  const pad = Math.max(5, (maxS - minS) * 0.12);
-  const lo = Math.max(0, minS - pad);
-  const hi = maxS + pad;
-  const spanY = Math.max(1, hi - lo);
-  const t0 = ordered[0]!.detectedAt;
-  const t1 = ordered[ordered.length - 1]!.detectedAt;
-  const spanT = Math.max(1, t1 - t0);
-  const W = 520;
-  const H = 84;
-  const px = 6;
-  const py = 8;
-
-  const d = ordered
-    .map((c, i) => {
-      const x = px + ((c.detectedAt - t0) / spanT) * (W - px * 2);
-      const y = H - py - ((c.score - lo) / spanY) * (H - py * 2);
-      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
-
+  const ordered = useMemo(() => [...changes].reverse(), [changes]);
+  const timestamps = useMemo(() => ordered.map((c) => c.detectedAt), [ordered]);
+  const scores = useMemo(() => ordered.map((c) => c.score), [ordered]);
   const first = ordered[0]!;
   const last = ordered[ordered.length - 1]!;
   const diff = last.score - first.score;
 
   return (
-    <div className="rounded-lg border border-[var(--rule)] bg-[var(--paper)] px-3.5 py-2.5">
-      <div className="num mb-1.5 flex items-center justify-between text-[11px] text-[var(--ink-2)]">
+    <div className="rounded-[12px] border border-[var(--border)] bg-[var(--background)]/65 p-3.5">
+      <div className="num mb-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--ink-2)]">
         <span>总分变动轨迹（{ordered.length} 个变动点）</span>
         <span>
-          #{first.rank} ({fmtScore(first.score)}) → <strong className="text-[var(--ink)]">#{last.rank} ({fmtScore(last.score)})</strong>
+          #{first.rank} ({fmtScore(first.score)}) →{' '}
+          <strong className="text-[var(--ink)]">
+            #{last.rank} ({fmtScore(last.score)})
+          </strong>
           {Math.abs(diff) >= 0.05 && (
-            <span className={diff > 0 ? 'ml-1.5 text-[var(--pass)]' : 'ml-1.5 text-[var(--signal)]'}>
+            <span className={diff > 0 ? 'ml-1.5 font-semibold text-[var(--pass)]' : 'ml-1.5 font-semibold text-[var(--signal)]'}>
               {diff > 0 ? `+${fmtScore(diff)}` : fmtScore(diff)}
             </span>
           )}
         </span>
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="h-20 w-full overflow-visible" role="img" aria-label="队伍总分历史轨迹">
-        <path d={d} fill="none" stroke="var(--signal)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-      <div className="num flex justify-between text-[10px] text-[var(--ink-3)]">
-        <span>{fmtTime(t0)}</span>
-        <span>{fmtTime(t1)}</span>
-      </div>
+      <BklitAreaLineChart
+        timestamps={timestamps}
+        series={[
+          {
+            id: 'score',
+            label: '官方总分',
+            color: 'var(--primary)',
+            values: scores,
+            format: (v) => fmtScore(v),
+            fillArea: true,
+          },
+        ]}
+        height={130}
+        formatX={(ts) => fmtTime(ts)}
+      />
     </div>
   );
 }

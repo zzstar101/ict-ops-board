@@ -26,13 +26,44 @@ function persist(list: string[]) {
   }
 }
 
-export function toggleStarKey(teamKey: string) {
-  if (!teamKey) return;
+export function toggleStarKey(teamKey: string): boolean {
+  if (!teamKey) return false;
+  let added = false;
   starsStore.set((prev) => {
-    const next = prev.includes(teamKey) ? prev.filter((k) => k !== teamKey) : [teamKey, ...prev].slice(0, 40);
+    const exists = prev.includes(teamKey);
+    added = !exists;
+    const next = exists ? prev.filter((k) => k !== teamKey) : [teamKey, ...prev].slice(0, 40);
     persist(next);
     return next;
   });
+  return added;
+}
+
+export function addStarKeys(teamKeys: string[]): number {
+  let added = 0;
+  starsStore.set((prev) => {
+    const set = new Set(prev);
+    const fresh = teamKeys.filter((k) => k && !set.has(k));
+    added = fresh.length;
+    if (!added) return prev;
+    const next = [...fresh, ...prev].slice(0, 40);
+    persist(next);
+    return next;
+  });
+  return added;
+}
+
+export function removeStarKeys(teamKeys: string[]): number {
+  const drop = new Set(teamKeys);
+  let removed = 0;
+  starsStore.set((prev) => {
+    const next = prev.filter((k) => !drop.has(k));
+    removed = prev.length - next.length;
+    if (!removed) return prev;
+    persist(next);
+    return next;
+  });
+  return removed;
 }
 
 export function clearStars() {
@@ -49,6 +80,8 @@ export function useStars() {
       set,
       isStarred: (teamKey: string) => set.has(teamKey),
       toggle: toggleStarKey,
+      addMany: addStarKeys,
+      removeMany: removeStarKeys,
       clear: clearStars,
     }),
     [keys, set],

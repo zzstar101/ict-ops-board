@@ -1,6 +1,6 @@
 import { createStore } from './store.ts';
 
-export type ThemeMode = 'system' | 'light' | 'dark';
+export type ThemeMode = 'dark' | 'light' | 'system';
 
 const STORAGE_KEY = 'ict-ops:theme';
 
@@ -11,10 +11,10 @@ function loadTheme(): ThemeMode {
   } catch {
     /* ignore */
   }
-  return 'system';
+  return 'dark';
 }
 
-const themeStore = createStore<ThemeMode>(typeof window !== 'undefined' ? loadTheme() : 'system');
+const themeStore = createStore<ThemeMode>(typeof window !== 'undefined' ? loadTheme() : 'dark');
 
 function applyTheme(mode: ThemeMode) {
   if (typeof document === 'undefined') return;
@@ -41,7 +41,7 @@ export function setThemeMode(mode: ThemeMode) {
 
 export function cycleThemeMode() {
   const cur = themeStore.get();
-  const next: ThemeMode = cur === 'system' ? 'light' : cur === 'light' ? 'dark' : 'system';
+  const next: ThemeMode = cur === 'dark' ? 'light' : cur === 'light' ? 'system' : 'dark';
   setThemeMode(next);
 }
 

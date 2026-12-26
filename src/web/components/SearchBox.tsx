@@ -1,14 +1,10 @@
+import { Search, X } from 'kubai-icons-react/line';
 import { useEffect, useRef, useState, type CompositionEvent, type KeyboardEvent } from 'react';
 import { draftAfterPublish, normalizeSearchQuery } from '../../shared/search-query.ts';
-import { cx } from './ui.tsx';
+import { cn } from '../lib/cn.ts';
 
 /**
- * 地址栏驱动的搜索框。
- *
- * 不能用 type="search"：规范要求它在每次写入时去掉首尾空白。中文输入法用空格上屏，
- * 浏览器一修剪就会改掉正在组合的内容，composition 被取消，汉字出不来。
- * 另外筛选词会经路由 trim 后写回受控 value；组合期间如果把拼音交回去，同样会打断输入法。
- * 所以这里用 type="text"，组合过程只改本地草稿，compositionend 和非组合输入才提交筛选。
+ * 地址栏驱动的搜索框（完整保留中文 IME 组合输入保护 + Kubai Line 图标）。
  */
 export function SearchBox({
   value,
@@ -46,7 +42,13 @@ export function SearchBox({
     composing.current || e.nativeEvent.isComposing || e.keyCode === 229;
 
   return (
-    <span className={cx('relative inline-flex', className)}>
+    <span className={cn('relative inline-flex items-center', className)}>
+      <Search
+        size={14}
+        strokeWidth={1.9}
+        trigger="none"
+        className="pointer-events-none absolute left-2.5 text-[var(--ink-3)]"
+      />
       <input
         type="text"
         role="searchbox"
@@ -54,7 +56,7 @@ export function SearchBox({
         value={draft}
         placeholder={placeholder}
         aria-label={ariaLabel}
-        className="editorial-input w-full pr-7"
+        className="editorial-input h-8 w-full pl-8 pr-8 text-[13px]"
         enterKeyHint="search"
         autoCapitalize="off"
         autoCorrect="off"
@@ -95,16 +97,16 @@ export function SearchBox({
         <button
           type="button"
           aria-label="清除搜索"
-          className="absolute inset-y-0 right-0 flex w-8 cursor-pointer items-center justify-center text-[var(--ink-3)] hover:text-[var(--ink)] sm:w-7"
+          className="absolute inset-y-0 right-0 flex w-8 cursor-pointer items-center justify-center text-[var(--ink-3)] transition-colors hover:text-[var(--ink)] sm:w-7"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => publish('')}
         >
-          <span aria-hidden="true">×</span>
+          <X size={14} strokeWidth={2} trigger="auto" />
         </button>
       ) : (
         <kbd
           aria-hidden="true"
-          className="num pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border border-[var(--rule)] bg-[var(--surface-muted)] px-1 text-[10px] text-[var(--ink-3)] sm:inline-block"
+          className="num pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded-[5px] border border-[var(--border)] bg-[var(--surface-muted)] px-1.5 py-[1px] text-[10px] text-[var(--ink-3)] sm:inline-block"
         >
           /
         </kbd>

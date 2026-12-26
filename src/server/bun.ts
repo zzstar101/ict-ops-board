@@ -20,6 +20,7 @@ import { VisitStats, type KV } from './visits.ts';
 
 const PORT = Number(process.env.PORT || 8792);
 const HOST = process.env.HOST || '127.0.0.1';
+const DEV_API_PROXY = (process.env.DEV_API_PROXY || '').trim().replace(/\/+$/, '');
 const PUSH_INTERVAL_MS = Math.max(10_000, Number(process.env.PUSH_INTERVAL_MS || 30_000));
 const IDLE_POLL_INTERVAL_MS = Math.max(30_000, Number(process.env.IDLE_POLL_INTERVAL_MS || 150_000));
 const isDev = process.env.NODE_ENV !== 'production';
@@ -243,6 +244,7 @@ type WsData = { connectedAt: number };
 const server: Bun.Server<WsData> = Bun.serve({
   port: PORT,
   hostname: HOST,
+  idleTimeout: 60,
   development: isDev ? { hmr: process.env.HMR === '1', console: true } : false,
   routes: {
     '/': index,
@@ -252,13 +254,32 @@ const server: Bun.Server<WsData> = Bun.serve({
       if (srv.upgrade(req, { data: { connectedAt: Date.now() } })) return undefined;
       return Response.json({ error: 'expected websocket' }, { status: 426 });
     },
-    '/api/*': (req) => app.fetch(req),
+    '/api/*': async (req) => {
+      if (DEV_API_PROXY) {
+        const u = new URL(req.url);
+        const upstreamUrl = `${DEV_API_PROXY}${u.pathname}${u.search}`;
+        const res = await fetch(upstreamUrl, {
+          method: req.method,
+          headers: { accept: req.headers.get('accept') || '*/*' },
+          body: req.method === 'GET' || req.method === 'HEAD' ? undefined : req.body,
+        });
+        const headers = new Headers(res.headers);
+        headers.delete('content-encoding');
+        headers.delete('content-length');
+        return new Response(res.body, { status: res.status, headers });
+      }
+      return app.fetch(req);
+    },
   },
   fetch: () => new Response('Not found', { status: 404 }),
   websocket: {
     data: {} as WsData,
     perMessageDeflate: false,
     open(ws) {
+      if (DEV_API_PROXY) {
+        ws.send(JSON.stringify({ type: 'heartbeat', at: Date.now(), generatedAt: new Date().toISOString(), clients: 1 }));
+        return;
+      }
       ws.subscribe(TOPIC);
       const fresh = latestGz && latest && Date.now() - Date.parse(latest.generatedAt) < PUSH_INTERVAL_MS + 5_000;
       if (latestGz) ws.send(latestGz);
@@ -273,8 +294,10 @@ const server: Bun.Server<WsData> = Bun.serve({
   },
 });
 
-scheduleTick(5_000);
+if (!DEV_API_PROXY) scheduleTick(5_000);
 
 console.log(
-  `▶ ICT 算子赛实时看板  ${server.url}  (${isDev ? 'dev' : 'production'}, push ${PUSH_INTERVAL_MS / 1000}s / idle ${IDLE_POLL_INTERVAL_MS / 1000}s, stats ${visits ? 'on' : 'off'})`,
+  `▶ ICT 算子赛实时看板  ${server.url}  (${isDev ? 'dev' : 'production'}${
+    DEV_API_PROXY ? `, api proxy → ${DEV_API_PROXY}` : `, push ${PUSH_INTERVAL_MS / 1000}s / idle ${IDLE_POLL_INTERVAL_MS / 1000}s`
+  }, stats ${visits ? 'on' : 'off'})`,
 );

@@ -4,18 +4,17 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { detectSandbagSuspects } from '../../shared/insights.ts';
 import { ActivityPanel } from '../components/ActivityPanel.tsx';
 import { AnalysisPanel } from '../components/AnalysisPanel.tsx';
+import { BentoTelemetryDeck } from '../components/BentoTelemetryDeck.tsx';
+import { CommandPalette } from '../components/CommandPalette.tsx';
 import { DistributionPanel } from '../components/DistributionPanel.tsx';
+import { FloatingNavIsland } from '../components/FloatingNavIsland.tsx';
 import { Footer } from '../components/Footer.tsx';
-import { Header } from '../components/Header.tsx';
-import { HeroStrip } from '../components/HeroStrip.tsx';
 import { ProblemBoardView } from '../components/ProblemBoardView.tsx';
 import { RulesDialog } from '../components/RulesDialog.tsx';
-import { SandbagWarningBanner } from '../components/SandbagWarningBanner.tsx';
-import { StarBar } from '../components/StarBar.tsx';
 import { TeamDialog } from '../components/TeamDialog.tsx';
 import { TotalBoardTable } from '../components/TotalBoardTable.tsx';
 import { EmptyState } from '../components/ui.tsx';
-import { unreadAlertStore } from '../lib/alerts.ts';
+import { toggleWatchAlerts, unreadAlertStore } from '../lib/alerts.ts';
 import { fetchPenalties, fetchRecentChanges, hit } from '../lib/api.ts';
 import { useLive } from '../lib/live.tsx';
 import {
@@ -31,9 +30,10 @@ import {
 export function BoardPage() {
   const search = boardRoute.useSearch();
   const navigate = useNavigate({ from: '/' });
-  const { data, error } = useLive();
+  const { data, error, refresh } = useLive();
   const unread = unreadAlertStore.use();
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
   const snap = data?.snap;
 
   const changesSummaryQuery = useQuery({
@@ -78,17 +78,22 @@ export function BoardPage() {
     hit({ k: 'board', t: tab === 'problem' ? activeProblemSlug || 'problem' : tab });
   }, [tab, activeProblemSlug]);
 
-  // 全局快捷键：按 `/` 或 `⌘K` / `Ctrl+K` 聚焦当前搜索框
+  // 全局快捷键：⌘K / Ctrl+K 打开命令面板；`/` 聚焦当前列表搜索框
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
       const isCmdK = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k';
+      if (isCmdK) {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+        return;
+      }
+
       const isSlash = e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey;
-      if (!isCmdK && !isSlash) return;
+      if (!isSlash) return;
 
       const active = document.activeElement;
       if (
-        isSlash &&
         active &&
         (active.tagName === 'INPUT' ||
           active.tagName === 'TEXTAREA' ||
@@ -97,24 +102,28 @@ export function BoardPage() {
       ) {
         return;
       }
-      if (document.querySelector('dialog[open]')) return;
+      if (cmdOpen || document.querySelector('[role="dialog"]')) return;
 
       const input = document.querySelector<HTMLInputElement>('input[data-board-search="true"]');
       if (input) {
         e.preventDefault();
         input.focus();
         input.select();
-      } else if (tab !== 'total' && tab !== 'problem') {
+      } else {
         e.preventDefault();
-        setSearch({ tab: undefined }, false);
-        setTimeout(() => {
-          document.querySelector<HTMLInputElement>('input[data-board-search="true"]')?.focus();
-        }, 50);
+        setCmdOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [tab, setSearch]);
+  }, [cmdOpen]);
+
+  const selectTab = useCallback(
+    (next: Tab) => {
+      setSearch({ tab: next === 'total' ? undefined : next, q: undefined }, false);
+    },
+    [setSearch],
+  );
 
   const openTeam = useCallback(
     (key: string) => {
@@ -160,30 +169,29 @@ export function BoardPage() {
       : `${snap.contest.title} - ICT 算子赛实时看板`
     : 'ICT 算子赛实时看板';
   const pageTitle = unread > 0 ? `(${unread}) ${baseTitle}` : baseTitle;
-
-  const navTabs: { id: Tab; label: string; shortLabel: string }[] = [
-    { id: 'total', label: '总榜总览', shortLabel: '总榜' },
-    { id: 'problem', label: `单题算子榜 (${snap?.problems.length ?? 10})`, shortLabel: `单题(${snap?.problems.length ?? 10})` },
-    { id: 'analysis', label: '榜首与提分分析', shortLabel: '榜首分析' },
-    { id: 'dist', label: '分布与频率走势', shortLabel: '频率走势' },
-    { id: 'activity', label: '近期动态', shortLabel: '动态' },
-  ];
+  const penaltiesCount = penaltiesQuery.data?.totalTeams ?? 0;
 
   return (
     <div className="flex min-h-dvh flex-col">
       <title>{pageTitle}</title>
-      <Header
-        onOpenActivity={() => setSearch({ tab: 'activity' }, false)}
+      <FloatingNavIsland
+        activeTab={tab}
+        onSelectTab={selectTab}
+        onOpenCommand={() => setCmdOpen(true)}
         onOpenRules={() => setRulesOpen(true)}
+        problemCount={snap?.problems.length ?? 10}
+        alertCount={sandbagSuspects.length}
       />
 
       {!snap ? (
-        <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-8 sm:px-6">
-          <div className="editorial-panel p-6">
+        <main className="mx-auto w-full max-w-[1560px] flex-1 px-3 py-6 sm:px-5">
+          <div className="sb-surface p-6">
             {error ? (
               <EmptyState>
-                <div className="font-medium text-[var(--signal)]">数据加载失败：{error.message}</div>
-                <div className="mt-1 text-xs text-[var(--ink-3)]">稍后会自动重试，也可以点击右上角手动刷新</div>
+                <div className="font-semibold text-[var(--signal)]">数据加载失败：{error.message}</div>
+                <div className="mt-1.5 text-[12.5px] text-[var(--ink-3)]">
+                  稍后会自动重试，也可以点击右上角手动刷新
+                </div>
               </EmptyState>
             ) : (
               <LoadingSkeleton />
@@ -192,41 +200,11 @@ export function BoardPage() {
         </main>
       ) : (
         <>
-          <HeroStrip
-            snap={snap}
-            onOpenTeam={openTeam}
-            onOpenCadence={openCadence}
-            onOpenRules={() => setRulesOpen(true)}
-          />
-
-          {/* Swiss Underline Navigation Bar (sticky below header on mobile/desktop) */}
-          <div className="sticky top-13 z-20 border-b border-[var(--rule)] bg-[var(--surface)]/95 backdrop-blur-md">
-            <nav
-              className="no-scrollbar mx-auto flex max-w-[1360px] justify-between gap-2 overflow-x-auto px-3 sm:justify-start sm:gap-6 sm:px-6"
-              role="tablist"
-              aria-label="看板视图"
-            >
-              {navTabs.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === t.id}
-                  className="editorial-tab"
-                  onClick={() => setSearch({ tab: t.id === 'total' ? undefined : t.id, q: undefined }, false)}
-                >
-                  <span className="sm:hidden">{t.shortLabel}</span>
-                  <span className="hidden sm:inline">{t.label}</span>
-                </button>
-              ))}
-            </nav>
-          </div>
-
-          <main className="mx-auto w-full max-w-[1360px] flex-1 space-y-4 px-3 py-3.5 sm:space-y-5 sm:px-6 sm:py-5">
+          <main className="mx-auto w-full max-w-[1560px] flex-1 space-y-3.5 px-3 pt-2.5 pb-8 sm:space-y-4 sm:px-5 sm:pt-3">
             {snap.total.error &&
               (!snap.total.stale || snap.total.rows.length === 0 || Date.now() - snap.total.fetchedAt >= 180_000) && (
                 <div
-                  className="rounded-lg border border-[var(--gold-border)] bg-[var(--gold-soft)] px-4 py-2.5 text-xs text-[var(--gold)]"
+                  className="rounded-[12px] border border-[var(--gold-border)] bg-[var(--gold-soft)] px-4 py-2 text-[12px] text-[var(--gold)]"
                   title={snap.total.error}
                 >
                   {snap.total.stale && snap.total.rows.length > 0
@@ -235,27 +213,34 @@ export function BoardPage() {
                 </div>
               )}
 
-            <StarBar snap={snap} onOpenTeam={openTeam} onCompareTeams={openCompare} />
-
             {tab === 'total' && (
               <>
-                <SandbagWarningBanner
-                  suspects={sandbagSuspects}
+                <BentoTelemetryDeck
+                  snap={snap}
+                  sandbagSuspects={sandbagSuspects}
+                  penaltiesCount={penaltiesCount}
+                  onOpenTeam={openTeam}
                   onOpenTeamHistory={openTeamHistory}
-                  onOpenActivity={() => setSearch({ tab: 'activity' }, false)}
+                  onCompareTeams={openCompare}
+                  onOpenCadence={openCadence}
+                  onOpenActivity={() => selectTab('activity')}
+                  onOpenPenalties={() => setSearch({ tab: 'activity', asub: 'penalties' }, false)}
+                  onOpenRules={() => setRulesOpen(true)}
                 />
+
                 <TotalBoardTable
                   snap={snap}
                   query={search.q || ''}
                   filter={totalFilter}
                   mode={totalMode}
                   sandbagSuspects={sandbagSuspects}
-                  penaltiesCount={penaltiesQuery.data?.totalTeams ?? 0}
+                  penaltiesCount={penaltiesCount}
                   onQuery={(q) => setSearch({ q: q || undefined })}
                   onFilter={(f) => setSearch({ filter: f === 'all' ? undefined : f })}
                   onMode={(m) => setSearch({ view: m === 'matrix' ? 'matrix' : undefined })}
                   onOpenTeam={openTeam}
                   onOpenTeamHistory={openTeamHistory}
+                  onCompareTeams={openCompare}
                   onOpenPenalties={() => setSearch({ tab: 'activity', asub: 'penalties' }, false)}
                   onPickProblem={pickProblem}
                 />
@@ -272,6 +257,7 @@ export function BoardPage() {
                 onQuery={(q) => setSearch({ q: q || undefined })}
                 onOpenTeam={openTeam}
                 onOpenTeamHistory={openTeamHistory}
+                onCompareTeams={openCompare}
               />
             )}
 
@@ -288,6 +274,7 @@ export function BoardPage() {
                 win={activityWin}
                 slug={search.aop || ''}
                 onlyStarred={search.starred === '1'}
+                sandbagSuspects={sandbagSuspects}
                 penalties={penaltiesQuery.data}
                 penaltiesLoading={penaltiesQuery.isLoading}
                 onSub={(s) => setSearch({ asub: s === 'penalties' ? 'penalties' : undefined })}
@@ -314,9 +301,24 @@ export function BoardPage() {
               onPickProblem={pickProblem}
             />
           )}
-          {rulesOpen && <RulesDialog onClose={() => setRulesOpen(false)} />}
+
+          <RulesDialog open={rulesOpen} onClose={() => setRulesOpen(false)} />
         </>
       )}
+
+      <CommandPalette
+        open={cmdOpen}
+        onOpenChange={setCmdOpen}
+        snap={snap}
+        onOpenTeam={openTeam}
+        onPickProblem={pickProblem}
+        onSelectTab={selectTab}
+        onOpenMatrix={() => setSearch({ tab: undefined, view: 'matrix' }, false)}
+        onOpenRules={() => setRulesOpen(true)}
+        onOpenMcp={() => void navigate({ to: '/mcp' })}
+        onToggleAlerts={() => void toggleWatchAlerts()}
+        onRefresh={refresh}
+      />
 
       <Footer onOpenRules={() => setRulesOpen(true)} />
     </div>
@@ -326,17 +328,16 @@ export function BoardPage() {
 function LoadingSkeleton() {
   return (
     <div className="animate-pulse space-y-4 py-4" aria-busy="true" aria-label="正在加载">
-      <div className="h-5 w-1/3 rounded bg-[var(--surface-muted)]" />
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {[0, 1, 2, 3].map((i) => (
-          <div key={i} className="h-16 rounded bg-[var(--surface-muted)]" />
+          <div key={i} className="h-24 rounded-[14px] bg-[var(--surface-muted)]" />
         ))}
       </div>
-      {[0, 1, 2, 3, 4, 5].map((i) => (
-        <div key={i} className="h-10 rounded bg-[var(--surface-muted)]" />
+      {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+        <div key={i} className="h-11 rounded-[10px] bg-[var(--surface-muted)]" />
       ))}
-      <p className="pt-2 text-center text-xs text-[var(--ink-3)]">
-        正在从 CANNJudge 拉取总榜与全部算子单题榜（首次约需数秒）…
+      <p className="pt-2 text-center text-[12.5px] text-[var(--ink-3)]">
+        正在同步实时榜单与全部算子成绩…
       </p>
     </div>
   );

@@ -1,3 +1,5 @@
+import { Crown as KubaiCrown } from 'kubai-icons-react/duotone';
+import { Star as KubaiStar } from 'kubai-icons-react/line';
 import type { ReactNode } from 'react';
 import type { ChangeSignal, PenaltyTrigger, ProblemBatch } from '../../shared/types.ts';
 
@@ -7,10 +9,10 @@ export function BatchBadge({ batch }: { batch: ProblemBatch }) {
   return (
     <span
       className={cx(
-        'num inline-flex items-center rounded border px-1 py-0.5 text-[9.5px] font-medium leading-none',
+        'num inline-flex items-center rounded-[5px] border px-1.5 py-[2px] text-[10px] font-medium leading-none',
         batch === 'second'
-          ? 'border-[var(--signal-border)] bg-[var(--signal-surface)] text-[var(--signal)]'
-          : 'border-[var(--rule)] bg-[var(--paper)] text-[var(--ink-3)]',
+          ? 'border-[var(--signal-border)] bg-[var(--signal-soft)] text-[var(--signal)]'
+          : 'border-[var(--border)] bg-[var(--surface-muted)] text-[var(--ink-3)]',
       )}
     >
       {batch === 'second' ? '二批' : '一批'}
@@ -32,7 +34,7 @@ export function CaseHeatmapStrip({
   const colorOf = (ch: string) => {
     if (ch === '1') return 'bg-[var(--pass)]';
     if (ch === '2') return 'bg-[var(--ink)]/55';
-    if (ch === '3') return 'bg-[var(--gold)]';
+    if (ch === '3') return 'bg-[var(--primary)]';
     if (ch === '4') return 'bg-[var(--signal)]';
     return 'bg-[var(--rule)]';
   };
@@ -45,7 +47,7 @@ export function CaseHeatmapStrip({
         <span
           key={i}
           className={cx(
-            'inline-block h-3 rounded-[1px]',
+            'inline-block h-3 rounded-[1.5px]',
             len > 30 ? 'w-[3px]' : len > 15 ? 'w-[4px]' : 'w-[6px]',
             i > 0 && i % 10 === 0 && 'ml-[3px]',
             colorOf(ch),
@@ -64,7 +66,12 @@ export function DifficultyBadge({ difficulty, compact = false }: { difficulty: n
         ? 'bg-[var(--gold-soft)] text-[var(--gold)] border-[var(--gold-border)]'
         : 'bg-[var(--pass-soft)] text-[var(--pass)] border-transparent';
   return (
-    <span className={cx('num inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] font-semibold leading-none', tone)}>
+    <span
+      className={cx(
+        'num inline-flex items-center rounded-[5px] border px-1.5 py-[2px] text-[10.5px] font-semibold leading-none',
+        tone,
+      )}
+    >
       ×{difficulty}
       {!compact && <span className="ml-1 font-normal opacity-80">+{difficulty * 10}</span>}
     </span>
@@ -74,30 +81,62 @@ export function DifficultyBadge({ difficulty, compact = false }: { difficulty: n
 export function RankMark({ rank }: { rank: number }) {
   if (rank === 1) {
     return (
-      <span className="num inline-flex min-w-[26px] items-center justify-center rounded border border-[var(--signal-border)] bg-[var(--signal-soft)] px-1.5 py-0.5 text-xs font-bold text-[var(--signal)]">
+      <span
+        className="num inline-flex min-w-[28px] items-center justify-center rounded-[7px] px-1.5 py-0.5 text-[11.5px] font-bold text-[#141008]"
+        style={{
+          backgroundImage: 'linear-gradient(180deg, #fce07b 0%, #eab024 100%)',
+          boxShadow: 'inset 0 1px 0 rgb(255 255 255 / 0.55), 0 1px 3px rgb(245 184 46 / 0.28)',
+        }}
+      >
         01
       </span>
     );
   }
-  if (rank <= 3) {
+  if (rank === 2) {
     return (
-      <span className="num inline-flex min-w-[26px] items-center justify-center rounded border border-[var(--rule-strong)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-xs font-semibold text-[var(--ink)]">
+      <span
+        className="num inline-flex min-w-[28px] items-center justify-center rounded-[7px] px-1.5 py-0.5 text-[11.5px] font-bold text-[#121317]"
+        style={{
+          backgroundImage: 'linear-gradient(180deg, #e4e6ec 0%, #b4b9c4 100%)',
+          boxShadow: 'inset 0 1px 0 rgb(255 255 255 / 0.65), 0 1px 2px rgb(0 0 0 / 0.25)',
+        }}
+      >
+        02
+      </span>
+    );
+  }
+  if (rank === 3) {
+    return (
+      <span
+        className="num inline-flex min-w-[28px] items-center justify-center rounded-[7px] px-1.5 py-0.5 text-[11.5px] font-bold text-[#180f08]"
+        style={{
+          backgroundImage: 'linear-gradient(180deg, #e0a878 0%, #b57242 100%)',
+          boxShadow: 'inset 0 1px 0 rgb(255 255 255 / 0.4), 0 1px 2px rgb(0 0 0 / 0.25)',
+        }}
+      >
+        03
+      </span>
+    );
+  }
+  if (rank <= 10) {
+    return (
+      <span className="num inline-flex min-w-[28px] items-center justify-center rounded-[6px] border border-[var(--border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-2)]">
         {String(rank).padStart(2, '0')}
       </span>
     );
   }
-  return <span className="num inline-block min-w-[26px] text-center text-xs text-[var(--ink-2)]">{rank}</span>;
+  return <span className="num inline-block min-w-[28px] text-center text-[12px] text-[var(--ink-3)]">{rank}</span>;
 }
 
 export function CrownPill({ bonus, count }: { bonus: number; count?: number }) {
   if (bonus <= 0) return null;
   return (
     <span
-      className="num inline-flex items-center gap-1 rounded border border-[var(--gold-border)] bg-[var(--gold-soft)] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-[var(--gold)]"
+      className="num inline-flex items-center gap-1 rounded-[6px] border border-[var(--gold-border)] bg-[var(--gold-soft)] px-1.5 py-[2px] text-[10.5px] font-semibold leading-none text-[var(--gold)]"
       title={count ? `当前手握 ${count} 道算子题第 1 名，共获 +${bonus} 榜首奖励分` : `单题第 1 名奖励 +${bonus} 分`}
     >
-      +{bonus}
-      {count != null && count > 1 && <span className="opacity-75">({count}冠)</span>}
+      <KubaiCrown size={12} trigger="none" className="shrink-0" />+{bonus}
+      {count != null && count > 1 && <span className="opacity-75">({count})</span>}
     </span>
   );
 }
@@ -114,6 +153,7 @@ export function StarButton({
   return (
     <button
       type="button"
+      data-kubai-trigger=""
       onClick={(e) => {
         e.stopPropagation();
         onClick();
@@ -122,17 +162,19 @@ export function StarButton({
       aria-label={on ? `取消关注 ${label}` : `关注 ${label}`}
       title={on ? '取消关注' : '关注队伍（置顶对比）'}
       className={cx(
-        'inline-flex size-6 items-center justify-center rounded transition-colors cursor-pointer',
-        on ? 'text-[var(--signal)]' : 'text-[var(--ink-3)] hover:text-[var(--ink)]',
+        'inline-flex size-6 cursor-pointer items-center justify-center rounded-[7px]',
+        'transition-[color,background-color,transform] duration-[120ms] ease-[var(--ease-out-quart)] active:scale-90',
+        on
+          ? 'text-[var(--gold)] hover:bg-[var(--gold-soft)]'
+          : 'text-[var(--ink-3)] hover:bg-[var(--flat-face)] hover:text-[var(--ink)]',
       )}
     >
-      <svg viewBox="0 0 20 20" className="size-3.5" fill={on ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.6" aria-hidden>
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          d="M10 2.6l2.24 4.54 5.01.73-3.62 3.53.85 4.99L10 14.03 5.52 16.39l.85-4.99-3.62-3.53 5.01-.73L10 2.6z"
-        />
-      </svg>
+      <KubaiStar
+        size={14}
+        strokeWidth={1.9}
+        variant={on ? 'fill' : 'outline'}
+        trigger="parent"
+      />
     </button>
   );
 }
@@ -143,8 +185,8 @@ export function EmptyState({ children }: { children: ReactNode }) {
 
 export const SIGNAL_META: Record<ChangeSignal, { label: string; tone: string }> = {
   crown: {
-    label: '👑 夺冠',
-    tone: 'border-[var(--signal-border)] bg-[var(--signal-soft)] text-[var(--signal)] font-semibold',
+    label: '夺冠',
+    tone: 'border-[var(--gold-border)] bg-[var(--gold-soft)] text-[var(--gold)] font-semibold',
   },
   revoked: {
     label: '撤分回滚',
@@ -195,7 +237,7 @@ export const SIGNAL_META: Record<ChangeSignal, { label: string; tone: string }> 
 export function SignalBadge({ signal }: { signal: ChangeSignal }) {
   const m = SIGNAL_META[signal] ?? SIGNAL_META.submit;
   return (
-    <span className={cx('inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] leading-none', m.tone)}>
+    <span className={cx('inline-flex items-center rounded-[5px] border px-1.5 py-[2px] text-[10.5px] leading-none', m.tone)}>
       {m.label}
     </span>
   );
@@ -234,7 +276,10 @@ export function PenaltyTriggerBadge({ trigger }: { trigger: PenaltyTrigger }) {
   return (
     <span
       title={m.hint}
-      className={cx('inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] leading-none whitespace-nowrap', m.tone)}
+      className={cx(
+        'inline-flex items-center rounded-[5px] border px-1.5 py-[2px] text-[10px] leading-none whitespace-nowrap',
+        m.tone,
+      )}
     >
       {m.label}
     </span>
